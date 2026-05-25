@@ -13,6 +13,39 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SolveMTSP.srv"
 )
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
 
-ament_export_dependencies(rosidl_default_runtime)
+file(GLOB LKH_MTSP_SRCS CONFIGURE_DEPENDS src/*.c)
+
+add_library(lkh_mtsp_solver_lib
+  ${LKH_MTSP_SRCS}
+  src2/lkh3_interface.cpp
+)
+set_target_properties(lkh_mtsp_solver_lib PROPERTIES OUTPUT_NAME lkh_mtsp_solver)
+target_include_directories(lkh_mtsp_solver_lib PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:include>"
+)
+target_compile_options(lkh_mtsp_solver_lib PRIVATE -fcommon)
+target_link_libraries(lkh_mtsp_solver_lib m)
+
+add_executable(mtsp_node
+  src2/mtsp_node.cpp
+)
+ament_target_dependencies(mtsp_node rclcpp)
+target_link_libraries(mtsp_node lkh_mtsp_solver_lib "${cpp_typesupport_target}" m)
+
+install(TARGETS lkh_mtsp_solver_lib mtsp_node
+  EXPORT export_${PROJECT_NAME}
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY resource/ DESTINATION share/${PROJECT_NAME}/resource)
+
+ament_export_include_directories(include)
+ament_export_libraries(lkh_mtsp_solver_lib)
+ament_export_targets(export_${PROJECT_NAME})
+ament_export_dependencies(rclcpp rosidl_default_runtime)
 ament_package()
