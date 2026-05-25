@@ -1,5 +1,5 @@
 #include "bspline/non_uniform_bspline.h"
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 
 namespace fast_planner {
 NonUniformBspline::NonUniformBspline(
@@ -149,8 +149,11 @@ double NonUniformBspline::checkRatio() {
     for (int j = 0; j < dimension; ++j) max_acc = max(max_acc, fabs(acc(j)));
   }
   double ratio = max(max_vel / limit_vel_, sqrt(fabs(max_acc) / limit_acc_));
-  ROS_INFO("max vel: %lf, max acc: %lf, ratio: %lf", max_vel, max_acc, ratio);
-  ROS_ERROR_COND(ratio > 2.0, "max vel: %lf, max acc: %lf, ratio: %lf", max_vel, max_acc, ratio);
+  auto logger = rclcpp::get_logger("bspline");
+  RCLCPP_INFO(logger, "max vel: %lf, max acc: %lf, ratio: %lf", max_vel, max_acc, ratio);
+  if (ratio > 2.0) {
+    RCLCPP_ERROR(logger, "max vel: %lf, max acc: %lf, ratio: %lf", max_vel, max_acc, ratio);
+  }
 
   return ratio;
 }

@@ -1,52 +1,18 @@
-cmake_minimum_required(VERSION 2.8.3)
+cmake_minimum_required(VERSION 3.8)
 project(lkh_mtsp_solver)
 
-set(CMAKE_BUILD_TYPE "Release")
-set(CMAKE_CXX_FLAGS "-std=c++11")
+set(CMAKE_BUILD_TYPE Release)
 set(CMAKE_CXX_STANDARD 14)
-set(CMAKE_CXX_FLAGS "-O3 -Wall")
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options(-O3 -Wall)
 
-find_package(catkin REQUIRED COMPONENTS
-  roscpp
-  std_msgs
-  message_generation
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "srv/SolveMTSP.srv"
 )
 
-add_service_files(
-  FILES
-  SolveMTSP.srv
-)
-
-generate_messages(
-  DEPENDENCIES
-  std_msgs
-)
-
-catkin_package(
- INCLUDE_DIRS include
- LIBRARIES lkh_mtsp_solver
- CATKIN_DEPENDS roscpp
-#  DEPENDS system_lib
-)
-
-include_directories( 
-    SYSTEM 
-    include 
-    ${catkin_INCLUDE_DIRS} ${PROJECT_SOURCE_DIR}/include
-)
-
-file( GLOB SRCS src/*.c )
-
-# message("${SRCS}")
-add_library( lkh_mtsp_solver 
-  ${SRCS}
-  src2/lkh3_interface.cpp
-)
-target_link_libraries(lkh_mtsp_solver -lm)
-
-add_executable( mtsp_node
-  ${SRCS}
-  src2/mtsp_node.cpp
-  # src2/lkh3_interface.cpp
-)
-target_link_libraries(mtsp_node ${catkin_LIBRARIES} lkh_mtsp_solver -lm)
+ament_export_dependencies(rosidl_default_runtime)
+ament_package()
