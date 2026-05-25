@@ -1,103 +1,56 @@
-PROJECT(local_sensing_node)
-CMAKE_MINIMUM_REQUIRED(VERSION 2.8.3)
-SET(CMAKE_BUILD_TYPE Release) # Release, RelWithDebInfo
-SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
+cmake_minimum_required(VERSION 3.8)
+project(local_sensing_node)
 
+set(CMAKE_BUILD_TYPE Release)
 set(CMAKE_CXX_STANDARD 14)
-#set(ENABLE_CUDA true)
-set(ENABLE_CUDA false)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options(-O3 -Wall)
 
-if(ENABLE_CUDA)
-  find_package(CUDA REQUIRED)
-  SET(CUDA_NVCC_FLAGS ${CUDA_NVCC_FLAGS};-O3 -use_fast_math)
-  set(CUDA_NVCC_FLAGS 
-#       -gencode arch=compute_20,code=sm_20;
-#       -gencode arch=compute_20,code=sm_21;
-#       -gencode arch=compute_30,code=sm_30;
-#       -gencode arch=compute_35,code=sm_35;
-#       -gencode arch=compute_50,code=sm_50;
-#       -gencode arch=compute_52,code=sm_52; 
-#       -gencode arch=compute_60,code=sm_60;
-      -gencode arch=compute_61,code=sm_61;
-  ) 
+find_package(ament_cmake REQUIRED)
+if(DEFINED ENV{CONDA_PREFIX})
+  list(APPEND CMAKE_IGNORE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
+endif()
+set(Boost_NO_BOOST_CMAKE ON)
+set(BOOST_ROOT "/usr")
+set(BOOST_INCLUDEDIR "/usr/include")
+set(BOOST_LIBRARYDIR "/usr/lib/x86_64-linux-gnu")
+find_package(cv_bridge REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(image_transport REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(OpenCV REQUIRED)
+find_package(PCL REQUIRED)
+find_package(pcl_conversions REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
 
-  SET(CUDA_PROPAGATE_HOST_FLAGS OFF)
+include_directories(${PCL_INCLUDE_DIRS})
+link_directories(${PCL_LIBRARY_DIRS})
+add_definitions(${PCL_DEFINITIONS})
 
-  find_package(OpenCV REQUIRED)
-  find_package(Eigen3 REQUIRED)
-  find_package(Boost REQUIRED COMPONENTS system filesystem)
+add_executable(pcl_render_node src/pointcloud_render_node.cpp)
+target_include_directories(pcl_render_node PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${EIGEN3_INCLUDE_DIR}
+  ${OpenCV_INCLUDE_DIRS}
+  ${PCL_INCLUDE_DIRS}
+)
+ament_target_dependencies(pcl_render_node
+  cv_bridge
+  geometry_msgs
+  image_transport
+  nav_msgs
+  pcl_conversions
+  rclcpp
+  sensor_msgs
+  tf2_ros
+)
+target_link_libraries(pcl_render_node ${PCL_LIBRARIES} ${OpenCV_LIBS})
 
-  find_package(catkin REQUIRED COMPONENTS
-      roscpp roslib cmake_modules cv_bridge image_transport pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs dynamic_reconfigure)
-  generate_dynamic_reconfigure_options(
-    cfg/local_sensing_node.cfg
-  )
-  catkin_package(
-      DEPENDS OpenCV Eigen Boost
-      CATKIN_DEPENDS roscpp roslib image_transport pcl_ros
-  #INCLUDE_DIRS include
-      LIBRARIES depth_render_cuda
-  )
+install(TARGETS pcl_render_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY params/ DESTINATION share/${PROJECT_NAME}/params)
 
-  include_directories(
-    SYSTEM 
-    #include 
-    ${catkin_INCLUDE_DIRS}
-    ${OpenCV_INCLUDE_DIRS}
-    ${Eigen_INCLUDE_DIRS}
-    ${Boost_INCLUDE_DIRS}
-  )
-
-  CUDA_ADD_LIBRARY( depth_render_cuda
-      src/depth_render.cu
-  )
-
-  add_executable(
-    pcl_render_node
-    src/pcl_render_node.cpp
-  )
-  target_link_libraries( pcl_render_node
-    depth_render_cuda
-    ${OpenCV_LIBS}
-    ${Boost_LIBRARIES}
-    ${catkin_LIBRARIES}
-  )
-
-  # add_executable(sim_swarm_tf
-  #   src/sim_swarm_tf.cpp
-  # )
-  # target_link_libraries( sim_swarm_tf
-  #   ${catkin_LIBRARIES}
-  # )
-
-  #==========================================================================
-
-else(ENABLE_CUDA)
-  find_package(Eigen3 REQUIRED)
-  find_package(OpenCV REQUIRED)
-  find_package(catkin REQUIRED COMPONENTS
-      roscpp roslib cv_bridge cmake_modules pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs)
-  
-  catkin_package(
-      DEPENDS Eigen OpenCV
-      CATKIN_DEPENDS roscpp roslib pcl_ros
-  )
-
-  include_directories(
-    SYSTEM 
-    ${catkin_INCLUDE_DIRS}
-    ${Eigen_INCLUDE_DIRS}
-    ${OpenCV_INCLUDE_DIRS}
-  )
-
-  add_executable(
-    pcl_render_node
-    src/pointcloud_render_node.cpp
-  )
-
-  target_link_libraries( pcl_render_node
-    ${catkin_LIBRARIES}
-    ${PCL_LIBRARIES}
-    ${OpenCV_LIBS}
-  )
-endif(ENABLE_CUDA)
+ament_package()
