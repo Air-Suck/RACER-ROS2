@@ -342,6 +342,7 @@ def drone_nodes(drone_id, init_x, init_y):
 
 def generate_launch_description():
     rviz_enabled = LaunchConfiguration("rviz")
+    rviz_gl_vendor = LaunchConfiguration("rviz_gl_vendor")
     map_file = PathJoinSubstitution([FindPackageShare("map_generator"), "resource", "pillar.pcd"])
     rviz_config = PathJoinSubstitution(
         [FindPackageShare("exploration_manager"), "config", "swarm.rviz"])
@@ -351,6 +352,11 @@ def generate_launch_description():
             "rviz",
             default_value="true",
             description="Start RViz2 with the original RACER swarm visualization config.",
+        ),
+        DeclareLaunchArgument(
+            "rviz_gl_vendor",
+            default_value="mesa",
+            description="GLX vendor used by RViz2. Use mesa when the NVIDIA GLX path is unavailable.",
         ),
         Node(
             package="map_generator",
@@ -376,6 +382,7 @@ def generate_launch_description():
             name="rviz2",
             output="log",
             arguments=["-d", rviz_config],
+            additional_env={"__GLX_VENDOR_LIBRARY_NAME": rviz_gl_vendor},
             condition=IfCondition(rviz_enabled),
         )
     )
