@@ -1,8 +1,5 @@
 // #include <fstream>
 #include <exploration_manager/fast_exploration_manager.h>
-#include <thread>
-#include <iostream>
-#include <fstream>
 #include <active_perception/graph_node.h>
 #include <active_perception/graph_search.h>
 #include <active_perception/perception_utils.h>
@@ -13,18 +10,23 @@
 #include <plan_env/sdf_map.h>
 #include <plan_env/edt_environment.h>
 #include <plan_manage/planner_manager.h>
+#include <plan_env/ros2_param.h>
 // #include <lkh_tsp_solver/lkh_interface.h>
 // #include <lkh_mtsp_solver/lkh3_interface.h>
-#include <lkh_tsp_solver/SolveTSP.h>
-#include <lkh_mtsp_solver/SolveMTSP.h>
 
 #include <exploration_manager/expl_data.h>
 
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include <visualization_msgs/Marker.h>
+#include <visualization_msgs/msg/marker.hpp>
+
+#include <fstream>
+#include <future>
+#include <iostream>
+#include <thread>
 
 using namespace Eigen;
+using namespace std::chrono_literals;
 
 namespace fast_planner {
 // SECTION interfaces for setup and query
@@ -38,31 +40,32 @@ FastExplorationManager::~FastExplorationManager() {
   ViewNode::map_.reset();
 }
 
-void FastExplorationManager::initialize(ros::NodeHandle& nh) {
+void FastExplorationManager::initialize(const rclcpp::Node::SharedPtr& node) {
+  node_ = node;
   planner_manager_.reset(new FastPlannerManager);
-  planner_manager_->initPlanModules(nh);
+  planner_manager_->initPlanModules(node_);
 
   edt_environment_ = planner_manager_->edt_environment_;
   sdf_map_ = edt_environment_->sdf_map_;
-  frontier_finder_.reset(new FrontierFinder(edt_environment_, nh));
-  // uniform_grid_.reset(new UniformGrid(edt_environment_, nh));
-  hgrid_.reset(new HGrid(edt_environment_, nh));
-  // view_finder_.reset(new ViewFinder(edt_environment_, nh));
+  frontier_finder_.reset(new FrontierFinder(edt_environment_, node_));
+  // uniform_grid_.reset(new UniformGrid(edt_environment_, node_));
+  hgrid_.reset(new HGrid(edt_environment_, node_));
+  // view_finder_.reset(new ViewFinder(edt_environment_, node_));
 
   ed_.reset(new ExplorationData);
   ep_.reset(new ExplorationParam);
 
-  nh.param("exploration/refine_local", ep_->refine_local_, true);
-  nh.param("exploration/refined_num", ep_->refined_num_, -1);
-  nh.param("exploration/refined_radius", ep_->refined_radius_, -1.0);
-  nh.param("exploration/top_view_num", ep_->top_view_num_, -1);
-  nh.param("exploration/max_decay", ep_->max_decay_, -1.0);
-  nh.param("exploration/tsp_dir", ep_->tsp_dir_, string("null"));
-  nh.param("exploration/mtsp_dir", ep_->mtsp_dir_, string("null"));
-  nh.param("exploration/relax_time", ep_->relax_time_, 1.0);
-  nh.param("exploration/drone_num", ep_->drone_num_, 1);
-  nh.param("exploration/drone_id", ep_->drone_id_, 1);
-  nh.param("exploration/init_plan_num", ep_->init_plan_num_, 2);
+  ep_->refine_local_ = getParam<bool>(node_, "exploration.refine_local", true);
+  ep_->refined_num_ = getParam<int>(node_, "exploration.refined_num", -1);
+  ep_->refined_radius_ = getParam<double>(node_, "exploration.refined_radius", -1.0);
+  ep_->top_view_num_ = getParam<int>(node_, "exploration.top_view_num", -1);
+  ep_->max_decay_ = getParam<double>(node_, "exploration.max_decay", -1.0);
+  ep_->tsp_dir_ = getParam<string>(node_, "exploration.tsp_dir", string("null"));
+  ep_->mtsp_dir_ = getParam<string>(node_, "exploration.mtsp_dir", string("null"));
+  ep_->relax_time_ = getParam<double>(node_, "exploration.relax_time", 1.0);
+  ep_->drone_num_ = getParam<int>(node_, "exploration.drone_num", 1);
+  ep_->drone_id_ = getParam<int>(node_, "exploration.drone_id", 1);
+  ep_->init_plan_num_ = getParam<int>(node_, "exploration.init_plan_num", 2);
 
   ed_->swarm_state_.resize(ep_->drone_num_);
   ed_->pair_opt_stamps_.resize(ep_->drone_num_);
@@ -74,14 +77,14 @@ void FastExplorationManager::initialize(ros::NodeHandle& nh) {
   }
   planner_manager_->swarm_traj_data_.init(ep_->drone_id_, ep_->drone_num_);
 
-  nh.param("exploration/vm", ViewNode::vm_, -1.0);
-  nh.param("exploration/am", ViewNode::am_, -1.0);
-  nh.param("exploration/yd", ViewNode::yd_, -1.0);
-  nh.param("exploration/ydd", ViewNode::ydd_, -1.0);
-  nh.param("exploration/w_dir", ViewNode::w_dir_, -1.0);
+  ViewNode::vm_ = getParam<double>(node_, "exploration.vm", -1.0);
+  ViewNode::am_ = getParam<double>(node_, "exploration.am", -1.0);
+  ViewNode::yd_ = getParam<double>(node_, "exploration.yd", -1.0);
+  ViewNode::ydd_ = getParam<double>(node_, "exploration.ydd", -1.0);
+  ViewNode::w_dir_ = getParam<double>(node_, "exploration.w_dir", -1.0);
 
   ViewNode::astar_.reset(new Astar);
-  ViewNode::astar_->init(nh, edt_environment_);
+  ViewNode::astar_->init(node_, edt_environment_);
   ViewNode::map_ = sdf_map_;
 
   double resolution_ = sdf_map_->getResolution();
@@ -94,10 +97,16 @@ void FastExplorationManager::initialize(ros::NodeHandle& nh) {
   // planner_manager_->path_finder_->max_search_time_ = 0.05;
   planner_manager_->path_finder_->max_search_time_ = 1.0;
 
-  tsp_client_ =
-      nh.serviceClient<lkh_mtsp_solver::SolveMTSP>("/solve_tsp_" + to_string(ep_->drone_id_), true);
-  acvrp_client_ = nh.serviceClient<lkh_mtsp_solver::SolveMTSP>(
-      "/solve_acvrp_" + to_string(ep_->drone_id_), true);
+  service_callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  tsp_client_ = node_->create_client<lkh_tsp_solver::srv::SolveTSP>(
+      "/solve_tsp_" + to_string(ep_->drone_id_), rmw_qos_profile_services_default,
+      service_callback_group_);
+  mtsp_client_ = node_->create_client<lkh_mtsp_solver::srv::SolveMTSP>(
+      "/solve_tsp_" + to_string(ep_->drone_id_), rmw_qos_profile_services_default,
+      service_callback_group_);
+  acvrp_client_ = node_->create_client<lkh_mtsp_solver::srv::SolveMTSP>(
+      "/solve_acvrp_" + to_string(ep_->drone_id_), rmw_qos_profile_services_default,
+      service_callback_group_);
 
   // Swarm
   for (auto& state : ed_->swarm_state_) {
@@ -117,9 +126,26 @@ void FastExplorationManager::initialize(ros::NodeHandle& nh) {
   // fout.close();
 }
 
+template <typename ServiceT>
+bool FastExplorationManager::callService(
+    const typename rclcpp::Client<ServiceT>::SharedPtr& client,
+    const typename ServiceT::Request::SharedPtr& request,
+    const char* failure_message) {
+  if (!client->wait_for_service(100ms)) {
+    RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
+    return false;
+  }
+  auto future = client->async_send_request(request);
+  if (future.wait_for(30s) != std::future_status::ready) {
+    RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
+    return false;
+  }
+  return true;
+}
+
 int FastExplorationManager::planExploreMotion(
     const Vector3d& pos, const Vector3d& vel, const Vector3d& acc, const Vector3d& yaw) {
-  ros::Time t1 = ros::Time::now();
+  rclcpp::Time t1 = node_->now();
   auto t2 = t1;
 
   std::cout << "start pos: " << pos.transpose() << ", vel: " << vel.transpose()
@@ -142,7 +168,7 @@ int FastExplorationManager::planExploreMotion(
 
     // No grid is assigned to this drone, but keep moving is necessary
     // Move to the closest targets
-    ROS_WARN("Empty grid");
+    RCLCPP_WARN(node_->get_logger(), "Empty grid");
 
     double min_cost = 100000;
     int min_cost_id = -1;
@@ -160,7 +186,7 @@ int FastExplorationManager::planExploreMotion(
 
   } else if (frontier_ids.size() == 0) {
     // // The assigned grid contains no frontier, find the one closest to the grid
-    // ROS_WARN("No frontier in grid");
+    // RCLCPP_WARN(node_->get_logger(), "No frontier in grid");
 
     Eigen::Vector3d grid_center = ed_->grid_tour_[1];
 
@@ -185,7 +211,7 @@ int FastExplorationManager::planExploreMotion(
     // next_yaw = atan2(dir[1], dir[0]);
 
   } else if (frontier_ids.size() == 1) {
-    // ROS_WARN("Single frontier");
+    // RCLCPP_WARN(node_->get_logger(), "Single frontier");
     if (ep_->refine_local_) {
       // Single frontier, find the min cost viewpoint for it
       ed_->refined_ids_ = { frontier_ids[0] };
@@ -234,10 +260,10 @@ int FastExplorationManager::planExploreMotion(
       ed_->refined_views_ = { next_pos + 2.0 * Vector3d(cos(next_yaw), sin(next_yaw), 0) };
     }
   } else {
-    // ROS_WARN("Multiple frontier");
+    // RCLCPP_WARN(node_->get_logger(), "Multiple frontier");
     // More than two frontiers are assigned
     // Do refinement for the next few viewpoints in the global tour
-    t1 = ros::Time::now();
+    t1 = node_->now();
 
     ed_->refined_ids_.clear();
     ed_->unrefined_points_.clear();
@@ -277,8 +303,8 @@ int FastExplorationManager::planExploreMotion(
       ed_->refined_views1_.insert(ed_->refined_views1_.end(), v1.begin(), v1.end());
       ed_->refined_views2_.insert(ed_->refined_views2_.end(), v2.begin(), v2.end());
     }
-    double local_time = (ros::Time::now() - t1).toSec();
-    ROS_INFO("Local refine time: %lf", local_time);
+    double local_time = (node_->now() - t1).seconds();
+    RCLCPP_INFO(node_->get_logger(), "Local refine time: %lf", local_time);
   }
 
   std::cout << "Next view: " << next_pos.transpose() << ", " << next_yaw << std::endl;
@@ -289,9 +315,9 @@ int FastExplorationManager::planExploreMotion(
     return FAIL;
   }
 
-  double total = (ros::Time::now() - t2).toSec();
-  ROS_INFO("Total time: %lf", total);
-  ROS_ERROR_COND(total > 0.1, "Total time too long!!!");
+  double total = (node_->now() - t2).seconds();
+  RCLCPP_INFO(node_->get_logger(), "Total time: %lf", total);
+  if (total > 0.1) RCLCPP_ERROR(node_->get_logger(), "Total time too long!!!");
 
   return SUCCEED;
 }
@@ -300,7 +326,7 @@ int FastExplorationManager::planTrajToView(const Vector3d& pos, const Vector3d& 
     const Vector3d& acc, const Vector3d& yaw, const Vector3d& next_pos, const double& next_yaw) {
 
   // Plan trajectory (position and yaw) to the next viewpoint
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   // Compute time lower bound of yaw and use in trajectory generation
   double diff0 = next_yaw - yaw[0];
@@ -313,7 +339,7 @@ int FastExplorationManager::planTrajToView(const Vector3d& pos, const Vector3d& 
   bool optimistic = ed_->plan_num_ < ep_->init_plan_num_;
   planner_manager_->path_finder_->reset();
   if (planner_manager_->path_finder_->search(pos, next_pos, optimistic) != Astar::REACH_END) {
-    ROS_ERROR("No path to next viewpoint");
+    RCLCPP_ERROR(node_->get_logger(), "No path to next viewpoint");
     return FAIL;
   }
   ed_->path_next_goal_ = planner_manager_->path_finder_->getPath();
@@ -331,7 +357,7 @@ int FastExplorationManager::planTrajToView(const Vector3d& pos, const Vector3d& 
     // std::cout << "Close goal." << std::endl;
     if (ed_->plan_num_ < ep_->init_plan_num_) {
       ed_->plan_num_++;
-      ROS_WARN("init plan.");
+      RCLCPP_WARN(node_->get_logger(), "init plan.");
     }
   } else if (len > radius_far) {
     // Next viewpoint is far away, select intermediate goal on geometric path (this also deal with
@@ -358,29 +384,29 @@ int FastExplorationManager::planTrajToView(const Vector3d& pos, const Vector3d& 
   }
 
   if (planner_manager_->local_data_.position_traj_.getTimeSum() < time_lb - 0.5)
-    ROS_ERROR("Lower bound not satified!");
+    RCLCPP_ERROR(node_->get_logger(), "Lower bound not satified!");
 
-  double traj_plan_time = (ros::Time::now() - t1).toSec();
+  double traj_plan_time = (node_->now() - t1).seconds();
 
-  t1 = ros::Time::now();
+  t1 = node_->now();
   planner_manager_->planYawExplore(yaw, next_yaw, true, ep_->relax_time_);
-  double yaw_time = (ros::Time::now() - t1).toSec();
-  ROS_INFO("Traj: %lf, yaw: %lf", traj_plan_time, yaw_time);
+  double yaw_time = (node_->now() - t1).seconds();
+  RCLCPP_INFO(node_->get_logger(), "Traj: %lf, yaw: %lf", traj_plan_time, yaw_time);
 
   return SUCCEED;
 }
 
 int FastExplorationManager::updateFrontierStruct(const Eigen::Vector3d& pos) {
 
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
   auto t2 = t1;
   ed_->views_.clear();
 
   // Search frontiers and group them into clusters
   frontier_finder_->searchFrontiers();
 
-  double frontier_time = (ros::Time::now() - t1).toSec();
-  t1 = ros::Time::now();
+  double frontier_time = (node_->now() - t1).seconds();
+  t1 = node_->now();
 
   // Find viewpoints (x,y,z,yaw) for all clusters; find the informative ones
   frontier_finder_->computeFrontiersToVisit();
@@ -396,28 +422,28 @@ int FastExplorationManager::updateFrontierStruct(const Eigen::Vector3d& pos) {
         ed_->points_[i] + 2.0 * Vector3d(cos(ed_->yaws_[i]), sin(ed_->yaws_[i]), 0));
 
   if (ed_->frontiers_.empty()) {
-    ROS_WARN("No coverable frontier.");
+    RCLCPP_WARN(node_->get_logger(), "No coverable frontier.");
     return 0;
   }
 
-  double view_time = (ros::Time::now() - t1).toSec();
+  double view_time = (node_->now() - t1).seconds();
 
-  t1 = ros::Time::now();
+  t1 = node_->now();
   frontier_finder_->updateFrontierCostMatrix();
 
-  double mat_time = (ros::Time::now() - t1).toSec();
+  double mat_time = (node_->now() - t1).seconds();
   double total_time = frontier_time + view_time + mat_time;
-  ROS_INFO("Drone %d: frontier t: %lf, viewpoint t: %lf, mat: %lf", ep_->drone_id_, frontier_time,
-      view_time, mat_time);
+  RCLCPP_INFO(node_->get_logger(), "Drone %d: frontier t: %lf, viewpoint t: %lf, mat: %lf",
+      ep_->drone_id_, frontier_time, view_time, mat_time);
 
-  ROS_INFO("Total t: %lf", (ros::Time::now() - t2).toSec());
+  RCLCPP_INFO(node_->get_logger(), "Total t: %lf", (node_->now() - t2).seconds());
   return ed_->frontiers_.size();
 }
 
 void FastExplorationManager::findGridAndFrontierPath(const Vector3d& cur_pos,
     const Vector3d& cur_vel, const Vector3d& cur_yaw, vector<int>& grid_ids,
     vector<int>& frontier_ids) {
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   // Select nearby drones according to their states' stamp
   vector<Eigen::Vector3d> positions = { cur_pos };
@@ -434,16 +460,16 @@ void FastExplorationManager::findGridAndFrontierPath(const Vector3d& cur_pos,
   }
   grid_ids = ego_ids;
 
-  double grid_time = (ros::Time::now() - t1).toSec();
+  double grid_time = (node_->now() - t1).seconds();
 
   // Frontier-based single drone tour planning
   // Restrict frontier within the first visited grid
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
   vector<int> ftr_ids;
   // uniform_grid_->getFrontiersInGrid(ego_ids[0], ftr_ids);
   hgrid_->getFrontiersInGrid(ego_ids, ftr_ids);
-  ROS_INFO("Find frontier tour, %d involved------------", ftr_ids.size());
+  RCLCPP_INFO(node_->get_logger(), "Find frontier tour, %d involved------------", ftr_ids.size());
 
   if (ftr_ids.empty()) {
     frontier_ids = {};
@@ -459,13 +485,13 @@ void FastExplorationManager::findGridAndFrontierPath(const Vector3d& cur_pos,
   }
 
   findTourOfFrontier(cur_pos, cur_vel, cur_yaw, ftr_ids, grid_pos_vec, frontier_ids);
-  double ftr_time = (ros::Time::now() - t1).toSec();
-  ROS_INFO("Grid tour t: %lf, frontier tour t: %lf.", grid_time, ftr_time);
+  double ftr_time = (node_->now() - t1).seconds();
+  RCLCPP_INFO(node_->get_logger(), "Grid tour t: %lf, frontier tour t: %lf.", grid_time, ftr_time);
 }
 
 void FastExplorationManager::shortenPath(vector<Vector3d>& path) {
   if (path.empty()) {
-    ROS_ERROR("Empty path to shorten");
+    RCLCPP_ERROR(node_->get_logger(), "Empty path to shorten");
     return;
   }
   // Shorten the tour, only critical intermediate points are reserved.
@@ -478,7 +504,7 @@ void FastExplorationManager::shortenPath(vector<Vector3d>& path) {
       // Add waypoints to shorten path only to avoid collision
       ViewNode::caster_->input(short_tour.back(), path[i + 1]);
       Eigen::Vector3i idx;
-      while (ViewNode::caster_->nextId(idx) && ros::ok()) {
+      while (ViewNode::caster_->nextId(idx) && rclcpp::ok()) {
         if (edt_environment_->sdf_map_->getInflateOccupancy(idx) == 1 ||
             edt_environment_->sdf_map_->getOccupancy(idx) == SDFMap::UNKNOWN) {
           short_tour.push_back(path[i]);
@@ -497,7 +523,7 @@ void FastExplorationManager::shortenPath(vector<Vector3d>& path) {
 
 void FastExplorationManager::findGlobalTour(const Vector3d& cur_pos, const Vector3d& cur_vel,
     const Vector3d cur_yaw, vector<int>& indices) {
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   // Get cost matrix for current state and clusters
   Eigen::MatrixXd cost_mat;
@@ -505,8 +531,8 @@ void FastExplorationManager::findGlobalTour(const Vector3d& cur_pos, const Vecto
   const int dimension = cost_mat.rows();
   std::cout << "mat:   " << cost_mat.rows() << std::endl;
 
-  double mat_time = (ros::Time::now() - t1).toSec();
-  t1 = ros::Time::now();
+  double mat_time = (node_->now() - t1).seconds();
+  t1 = node_->now();
 
   // Initialize TSP par file
   ofstream par_file(ep_->tsp_dir_ + "/drone_" + to_string(ep_->drone_id_) + ".par");
@@ -541,9 +567,8 @@ void FastExplorationManager::findGlobalTour(const Vector3d& cur_pos, const Vecto
   prob_file.close();
 
   // solveTSPLKH((ep_->tsp_dir_ + "/drone_" + to_string(ep_->drone_id_) + ".par").c_str());
-  lkh_tsp_solver::SolveTSP srv;
-  if (!tsp_client_.call(srv)) {
-    ROS_ERROR("Fail to solve TSP.");
+  auto request = std::make_shared<lkh_tsp_solver::srv::SolveTSP::Request>();
+  if (!callService<lkh_tsp_solver::srv::SolveTSP>(tsp_client_, request, "Fail to solve TSP.")) {
     return;
   }
 
@@ -574,8 +599,8 @@ void FastExplorationManager::findGlobalTour(const Vector3d& cur_pos, const Vecto
   // Get the path of optimal tour from path matrix
   frontier_finder_->getPathForTour(cur_pos, indices, ed_->frontier_tour_);
 
-  double tsp_time = (ros::Time::now() - t1).toSec();
-  ROS_INFO("Cost mat: %lf, TSP: %lf", mat_time, tsp_time);
+  double tsp_time = (node_->now() - t1).seconds();
+  RCLCPP_INFO(node_->get_logger(), "Cost mat: %lf, TSP: %lf", mat_time, tsp_time);
 
   // if (tsp_time > 0.1) ROS_BREAK();
 }
@@ -585,7 +610,7 @@ void FastExplorationManager::refineLocalTour(const Vector3d& cur_pos, const Vect
     const vector<vector<double>>& n_yaws, vector<Vector3d>& refined_pts,
     vector<double>& refined_yaws) {
   double create_time, search_time, parse_time;
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   // Create graph for viewpoints selection
   GraphSearch<ViewNode> g_search;
@@ -621,15 +646,15 @@ void FastExplorationManager::refineLocalTour(const Vector3d& cur_pos, const Vect
     cur_group.clear();
   }
   std::cout << "" << std::endl;
-  create_time = (ros::Time::now() - t1).toSec();
-  t1 = ros::Time::now();
+  create_time = (node_->now() - t1).seconds();
+  t1 = node_->now();
 
   // Search optimal sequence
   vector<ViewNode::Ptr> path;
   g_search.DijkstraSearch(first->id_, final_node->id_, path);
 
-  search_time = (ros::Time::now() - t1).toSec();
-  t1 = ros::Time::now();
+  search_time = (node_->now() - t1).seconds();
+  t1 = node_->now();
 
   // Return searched sequence
   for (int i = 1; i < path.size(); ++i) {
@@ -651,17 +676,17 @@ void FastExplorationManager::refineLocalTour(const Vector3d& cur_pos, const Vect
   }
   ViewNode::astar_->lambda_heu_ = 10000;
 
-  parse_time = (ros::Time::now() - t1).toSec();
-  // ROS_WARN("create: %lf, search: %lf, parse: %lf", create_time, search_time, parse_time);
+  parse_time = (node_->now() - t1).seconds();
+  // RCLCPP_WARN(node_->get_logger(), "create: %lf, search: %lf, parse: %lf", create_time, search_time, parse_time);
 }
 
 void FastExplorationManager::allocateGrids(const vector<Eigen::Vector3d>& positions,
     const vector<Eigen::Vector3d>& velocities, const vector<vector<int>>& first_ids,
     const vector<vector<int>>& second_ids, const vector<int>& grid_ids, vector<int>& ego_ids,
     vector<int>& other_ids) {
-  // ROS_INFO("Allocate grid.");
+  // RCLCPP_INFO(node_->get_logger(), "Allocate grid.");
 
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
   auto t2 = t1;
 
   if (grid_ids.size() == 1) {  // Only one grid, no need to run ACVRP
@@ -688,10 +713,10 @@ void FastExplorationManager::allocateGrids(const vector<Eigen::Vector3d>& positi
   // int unknown = hgrid_->getTotalUnknwon();
   int unknown;
 
-  double mat_time = (ros::Time::now() - t1).toSec();
+  double mat_time = (node_->now() - t1).seconds();
 
   // Find optimal path through AmTSP
-  t1 = ros::Time::now();
+  t1 = node_->now();
   const int dimension = mat.rows();
   const int drone_num = positions.size();
 
@@ -782,23 +807,23 @@ void FastExplorationManager::allocateGrids(const vector<Eigen::Vector3d>& positi
   file.close();
 
   auto par_dir = ep_->mtsp_dir_ + "/amtsp3_" + to_string(ep_->drone_id_) + ".atsp";
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
-  lkh_mtsp_solver::SolveMTSP srv;
-  srv.request.prob = 3;
+  auto request = std::make_shared<lkh_mtsp_solver::srv::SolveMTSP::Request>();
+  request->prob = 3;
   // if (!tsp_client_.call(srv)) {
-  if (!acvrp_client_.call(srv)) {
-    ROS_ERROR("Fail to solve ACVRP.");
+  if (!callService<lkh_mtsp_solver::srv::SolveMTSP>(
+          acvrp_client_, request, "Fail to solve ACVRP.")) {
     return;
   }
   // system("/home/boboyu/software/LKH-3.0.6/LKH
   // /home/boboyu/workspaces/hkust_swarm_ws/src/swarm_exploration/utils/lkh_mtsp_solver/resource/amtsp3_1.par");
 
-  double mtsp_time = (ros::Time::now() - t1).toSec();
+  double mtsp_time = (node_->now() - t1).seconds();
   std::cout << "Allocation time: " << mtsp_time << std::endl;
 
   // Read results
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
   ifstream fin(ep_->mtsp_dir_ + "/amtsp3_" + to_string(ep_->drone_id_) + ".tour");
   string res;
@@ -878,9 +903,9 @@ bool FastExplorationManager::findGlobalTourOfGrid(const vector<Eigen::Vector3d>&
     const vector<Eigen::Vector3d>& velocities, vector<int>& indices, vector<vector<int>>& others,
     bool init) {
 
-  ROS_INFO("Find grid tour---------------");
+  RCLCPP_INFO(node_->get_logger(), "Find grid tour---------------");
 
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   auto& grid_ids = ed_->swarm_state_[ep_->drone_id_ - 1].grid_ids_;
 
@@ -893,7 +918,7 @@ bool FastExplorationManager::findGlobalTourOfGrid(const vector<Eigen::Vector3d>&
       ep_->drone_id_, grid_ids, ed_->reallocated_, ed_->last_grid_ids_, first_ids, second_ids);
 
   if (grid_ids.empty()) {
-    ROS_WARN("Empty dominance.");
+    RCLCPP_WARN(node_->get_logger(), "Empty dominance.");
     ed_->grid_tour_.clear();
     return false;
   }
@@ -909,10 +934,10 @@ bool FastExplorationManager::findGlobalTourOfGrid(const vector<Eigen::Vector3d>&
   else
     hgrid_->getCostMatrix(positions, velocities, { {} }, { {} }, grid_ids, mat);
 
-  double mat_time = (ros::Time::now() - t1).toSec();
+  double mat_time = (node_->now() - t1).seconds();
 
   // Find optimal path through ATSP
-  t1 = ros::Time::now();
+  t1 = node_->now();
   const int dimension = mat.rows();
   const int drone_num = 1;
 
@@ -948,20 +973,20 @@ bool FastExplorationManager::findGlobalTourOfGrid(const vector<Eigen::Vector3d>&
   file.close();
 
   auto par_dir = ep_->mtsp_dir_ + "/amtsp2_" + to_string(ep_->drone_id_) + ".atsp";
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
-  lkh_mtsp_solver::SolveMTSP srv;
-  srv.request.prob = 2;
-  if (!tsp_client_.call(srv)) {
-    ROS_ERROR("Fail to solve ATSP.");
+  auto request = std::make_shared<lkh_mtsp_solver::srv::SolveMTSP::Request>();
+  request->prob = 2;
+  if (!callService<lkh_mtsp_solver::srv::SolveMTSP>(
+          mtsp_client_, request, "Fail to solve ATSP.")) {
     return false;
   }
 
-  double mtsp_time = (ros::Time::now() - t1).toSec();
+  double mtsp_time = (node_->now() - t1).seconds();
   // std::cout << "AmTSP time: " << mtsp_time << std::endl;
 
   // Read results
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
   ifstream fin(ep_->mtsp_dir_ + "/amtsp2_" + to_string(ep_->drone_id_) + ".tour");
   string res;
@@ -1033,7 +1058,7 @@ void FastExplorationManager::findTourOfFrontier(const Vector3d& cur_pos, const V
     const Vector3d& cur_yaw, const vector<int>& ftr_ids, const vector<Eigen::Vector3d>& grid_pos,
     vector<int>& indices) {
 
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   vector<Eigen::Vector3d> positions = { cur_pos };
   vector<Eigen::Vector3d> velocities = { cur_vel };
@@ -1045,11 +1070,11 @@ void FastExplorationManager::findTourOfFrontier(const Vector3d& cur_pos, const V
   const int dimension = mat.rows();
   // std::cout << "dim of frontier TSP mat: " << dimension << std::endl;
 
-  double mat_time = (ros::Time::now() - t1).toSec();
-  // ROS_INFO("mat time: %lf", mat_time);
+  double mat_time = (node_->now() - t1).seconds();
+  // RCLCPP_INFO(node_->get_logger(), "mat time: %lf", mat_time);
 
   // Find optimal allocation through AmTSP
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
   // Create problem file
   ofstream file(ep_->mtsp_dir_ + "/amtsp_" + to_string(ep_->drone_id_) + ".atsp");
@@ -1085,20 +1110,20 @@ void FastExplorationManager::findTourOfFrontier(const Vector3d& cur_pos, const V
   file.close();
 
   auto par_dir = ep_->mtsp_dir_ + "/amtsp_" + to_string(ep_->drone_id_) + ".atsp";
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
-  lkh_mtsp_solver::SolveMTSP srv;
-  srv.request.prob = 1;
-  if (!tsp_client_.call(srv)) {
-    ROS_ERROR("Fail to solve ATSP.");
+  auto request = std::make_shared<lkh_mtsp_solver::srv::SolveMTSP::Request>();
+  request->prob = 1;
+  if (!callService<lkh_mtsp_solver::srv::SolveMTSP>(
+          mtsp_client_, request, "Fail to solve ATSP.")) {
     return;
   }
 
-  double mtsp_time = (ros::Time::now() - t1).toSec();
-  // ROS_INFO("AmTSP time: %lf", mtsp_time);
+  double mtsp_time = (node_->now() - t1).seconds();
+  // RCLCPP_INFO(node_->get_logger(), "AmTSP time: %lf", mtsp_time);
 
   // Read results
-  t1 = ros::Time::now();
+  t1 = node_->now();
 
   ifstream fin(ep_->mtsp_dir_ + "/amtsp_" + to_string(ep_->drone_id_) + ".tour");
   string res;
@@ -1165,7 +1190,7 @@ void FastExplorationManager::findTourOfFrontier(const Vector3d& cur_pos, const V
   //   frontier_finder_->getPathForTour(positions[i], others[i - 1], ed_->other_tours_[i - 1]);
   // }
 
-  double parse_time = (ros::Time::now() - t1).toSec();
+  double parse_time = (node_->now() - t1).seconds();
   // ROS_INFO("Cost mat: %lf, TSP: %lf, parse: %f, %d frontiers assigned.", mat_time, mtsp_time,
   //     parse_time, indices.size());
 }

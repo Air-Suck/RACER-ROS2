@@ -1,9 +1,11 @@
-#include <ros/ros.h>
 #include <exploration_manager/fast_exploration_manager.h>
 #include <active_perception/frontier_finder.h>
-#include <exploration_manager/HGrid.h>
-#include <exploration_manager/GridTour.h>
-#include <visualization_msgs/Marker.h>
+#include <exploration_manager/msg/grid_tour.hpp>
+#include <exploration_manager/msg/h_grid.hpp>
+#include <plan_env/ros2_param.h>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 #include <traj_utils/planning_visualization.h>
 
 #include <pcl/point_cloud.h>
@@ -11,27 +13,37 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <plan_manage/backward.hpp>
 
+#include <chrono>
+#include <functional>
+#include <memory>
+
 namespace backward {
 backward::SignalHandling sh;
 }
 
 using namespace fast_planner;
+using std::placeholders::_1;
+using namespace std::chrono_literals;
 
 class ExplGroundNode {
 public:
-  ExplGroundNode(ros::NodeHandle& nh) {
+  ExplGroundNode(const rclcpp::Node::SharedPtr& node) : node_(node) {
     expl_.reset(new FastExplorationManager);
-    expl_->initialize(nh);
+    expl_->initialize(node_);
 
-    frontier_timer_ = nh.createTimer(ros::Duration(0.5), &ExplGroundNode::frontierCallback, this);
-    frontier_pub_ = nh.advertise<sensor_msgs::PointCloud2>("/expl_ground_node/frontier", 10);
-    grid_pub_ = nh.advertise<visualization_msgs::Marker>("/expl_ground_node/grid", 10);
+    frontier_timer_ =
+        node_->create_wall_timer(500ms, std::bind(&ExplGroundNode::frontierCallback, this));
+    frontier_pub_ =
+        node_->create_publisher<sensor_msgs::msg::PointCloud2>("/expl_ground_node/frontier", 10);
+    grid_pub_ =
+        node_->create_publisher<visualization_msgs::msg::Marker>("/expl_ground_node/grid", 10);
 
-    grid_tour_sub_ =
-        nh.subscribe("/swarm_expl/grid_tour_recv", 10, &ExplGroundNode::gridTourCallback, this);
-    hgrid_sub_ = nh.subscribe("/swarm_expl/hgrid_recv", 10, &ExplGroundNode::HGridCallback, this);
+    grid_tour_sub_ = node_->create_subscription<exploration_manager::msg::GridTour>(
+        "/swarm_expl/grid_tour_recv", 10, std::bind(&ExplGroundNode::gridTourCallback, this, _1));
+    hgrid_sub_ = node_->create_subscription<exploration_manager::msg::HGrid>(
+        "/swarm_expl/hgrid_recv", 10, std::bind(&ExplGroundNode::HGridCallback, this, _1));
 
-    nh.param("exploration/drone_num", drone_num_, 4);
+    drone_num_ = getParam<int>(node_, "exploration.drone_num", 4);
 
     grid_tour_stamp_.resize(drone_num_);
     for (auto& st : grid_tour_stamp_) st = 0.0;
@@ -42,7 +54,7 @@ public:
   }
 
 private:
-  void frontierCallback(const ros::TimerEvent& e) {
+  void frontierCallback() {
     static int delay = 0;
     if (++delay < 5) return;
 
@@ -71,20 +83,20 @@ private:
     cloud.height = 1;
     cloud.is_dense = true;
     cloud.header.frame_id = "world";
-    sensor_msgs::PointCloud2 cloud_msg;
+    sensor_msgs::msg::PointCloud2 cloud_msg;
     pcl::toROSMsg(cloud, cloud_msg);
-    frontier_pub_.publish(cloud_msg);
+    frontier_pub_->publish(cloud_msg);
   }
 
-  void HGridCallback(const exploration_manager::HGridConstPtr& msg) {
+  void HGridCallback(const exploration_manager::msg::HGrid::ConstSharedPtr& msg) {
     if (msg->stamp <= hgrid_stamp_ + 1e-4) return;
 
-    visualization_msgs::Marker mk;
+    visualization_msgs::msg::Marker mk;
     mk.header.frame_id = "world";
-    mk.header.stamp = ros::Time::now();
+    mk.header.stamp = node_->now();
     mk.id = 0;
     mk.ns = "hgrid";
-    mk.type = visualization_msgs::Marker::LINE_LIST;
+    mk.type = visualization_msgs::msg::Marker::LINE_LIST;
 
     mk.pose.orientation.x = 0.0;
     mk.pose.orientation.y = 0.0;
@@ -100,31 +112,31 @@ private:
     mk.scale.y = 0.05;
     mk.scale.z = 0.05;
 
-    mk.action = visualization_msgs::Marker::DELETE;
-    grid_pub_.publish(mk);
+    mk.action = visualization_msgs::msg::Marker::DELETE;
+    grid_pub_->publish(mk);
 
     for (int i = 0; i < msg->points1.size(); ++i) {
       mk.points.push_back(msg->points1[i]);
       mk.points.push_back(msg->points2[i]);
     }
 
-    mk.action = visualization_msgs::Marker::ADD;
-    grid_pub_.publish(mk);
-    ros::Duration(0.0005).sleep();
+    mk.action = visualization_msgs::msg::Marker::ADD;
+    grid_pub_->publish(mk);
+    rclcpp::sleep_for(std::chrono::microseconds(500));
 
     hgrid_stamp_ = msg->stamp;
   }
 
-  void gridTourCallback(const exploration_manager::GridTourConstPtr& msg) {
+  void gridTourCallback(const exploration_manager::msg::GridTour::ConstSharedPtr& msg) {
     if (msg->stamp <= grid_tour_stamp_[msg->drone_id - 1] + 1e-4) return;
     if (msg->points.empty()) return;
 
-    visualization_msgs::Marker mk;
+    visualization_msgs::msg::Marker mk;
     mk.header.frame_id = "world";
-    mk.header.stamp = ros::Time::now();
+    mk.header.stamp = node_->now();
     mk.id = msg->drone_id;
     mk.ns = "grid tour";
-    mk.type = visualization_msgs::Marker::LINE_LIST;
+    mk.type = visualization_msgs::msg::Marker::LINE_LIST;
 
     mk.pose.orientation.x = 0.0;
     mk.pose.orientation.y = 0.0;
@@ -142,8 +154,8 @@ private:
     mk.scale.y = 0.05;
     mk.scale.z = 0.05;
 
-    mk.action = visualization_msgs::Marker::DELETE;
-    grid_pub_.publish(mk);
+    mk.action = visualization_msgs::msg::Marker::DELETE;
+    grid_pub_->publish(mk);
 
     for (int i = 0; i < msg->points.size() - 1; ++i) {
       auto pt1 = msg->points[i];
@@ -152,19 +164,22 @@ private:
       mk.points.push_back(pt2);
     }
 
-    mk.action = visualization_msgs::Marker::ADD;
-    grid_pub_.publish(mk);
-    ros::Duration(0.0005).sleep();
+    mk.action = visualization_msgs::msg::Marker::ADD;
+    grid_pub_->publish(mk);
+    rclcpp::sleep_for(std::chrono::microseconds(500));
 
     grid_tour_stamp_[msg->drone_id - 1] = msg->stamp;
   }
 
   // Data ------------------------
+  rclcpp::Node::SharedPtr node_;
   shared_ptr<FastExplorationManager> expl_;
 
-  ros::Timer frontier_timer_;
-  ros::Publisher frontier_pub_, grid_pub_;
-  ros::Subscriber grid_tour_sub_, hgrid_sub_;
+  rclcpp::TimerBase::SharedPtr frontier_timer_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr frontier_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr grid_pub_;
+  rclcpp::Subscription<exploration_manager::msg::GridTour>::SharedPtr grid_tour_sub_;
+  rclcpp::Subscription<exploration_manager::msg::HGrid>::SharedPtr hgrid_sub_;
 
   vector<double> grid_tour_stamp_;
   double hgrid_stamp_;
@@ -172,13 +187,14 @@ private:
 };
 
 int main(int argc, char** argv) {
-  ros::init(argc, argv, "ground_node");
-  ros::NodeHandle nh("~");
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<rclcpp::Node>("ground_node");
 
-  ExplGroundNode ground_node(nh);
+  ExplGroundNode ground_node(node);
 
-  ros::Duration(1.0).sleep();
-  ros::spin();
+  rclcpp::sleep_for(std::chrono::seconds(1));
+  rclcpp::spin(node);
+  rclcpp::shutdown();
 
   return 0;
 }

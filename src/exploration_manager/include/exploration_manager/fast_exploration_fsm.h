@@ -3,22 +3,28 @@
 
 #include <Eigen/Eigen>
 
-#include <ros/ros.h>
-#include <nav_msgs/Path.h>
-#include <std_msgs/Empty.h>
-#include <nav_msgs/Odometry.h>
-#include <visualization_msgs/Marker.h>
-#include <exploration_manager/DroneState.h>
-#include <exploration_manager/PairOpt.h>
-#include <exploration_manager/PairOptResponse.h>
-#include <bspline/Bspline.h>
+#include <bspline/msg/bspline.hpp>
+#include <exploration_manager/msg/drone_state.hpp>
+#include <exploration_manager/msg/grid_tour.hpp>
+#include <exploration_manager/msg/h_grid.hpp>
+#include <exploration_manager/msg/pair_opt.hpp>
+#include <exploration_manager/msg/pair_opt_response.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/empty.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <vector>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 using Eigen::Vector3d;
 using std::shared_ptr;
@@ -43,7 +49,7 @@ public:
   ~FastExplorationFSM() {
   }
 
-  void init(ros::NodeHandle& nh);
+  void init(const rclcpp::Node::SharedPtr& node);
 
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
@@ -57,20 +63,20 @@ private:
   void findUnallocated(const vector<int>& actives, vector<int>& missed);
 
   /* ROS functions */
-  void FSMCallback(const ros::TimerEvent& e);
-  void safetyCallback(const ros::TimerEvent& e);
-  void frontierCallback(const ros::TimerEvent& e);
-  void triggerCallback(const geometry_msgs::PoseStampedConstPtr& msg);
-  void odometryCallback(const nav_msgs::OdometryConstPtr& msg);
+  void FSMCallback();
+  void safetyCallback();
+  void frontierCallback();
+  void triggerCallback(const geometry_msgs::msg::PoseStamped::ConstSharedPtr& msg);
+  void odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr& msg);
 
   // Swarm
-  void droneStateTimerCallback(const ros::TimerEvent& e);
-  void droneStateMsgCallback(const exploration_manager::DroneStateConstPtr& msg);
-  void optTimerCallback(const ros::TimerEvent& e);
-  void optMsgCallback(const exploration_manager::PairOptConstPtr& msg);
-  void optResMsgCallback(const exploration_manager::PairOptResponseConstPtr& msg);
-  void swarmTrajCallback(const bspline::BsplineConstPtr& msg);
-  void swarmTrajTimerCallback(const ros::TimerEvent& e);
+  void droneStateTimerCallback();
+  void droneStateMsgCallback(const exploration_manager::msg::DroneState::ConstSharedPtr& msg);
+  void optTimerCallback();
+  void optMsgCallback(const exploration_manager::msg::PairOpt::ConstSharedPtr& msg);
+  void optResMsgCallback(const exploration_manager::msg::PairOptResponse::ConstSharedPtr& msg);
+  void swarmTrajCallback(const bspline::msg::Bspline::ConstSharedPtr& msg);
+  void swarmTrajTimerCallback();
 
   /* planning utils */
   shared_ptr<FastPlannerManager> planner_manager_;
@@ -82,16 +88,26 @@ private:
   EXPL_STATE state_;
 
   /* ROS utils */
-  ros::NodeHandle node_;
-  ros::Timer exec_timer_, safety_timer_, vis_timer_, frontier_timer_;
-  ros::Subscriber trigger_sub_, odom_sub_;
-  ros::Publisher replan_pub_, new_pub_, bspline_pub_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::CallbackGroup::SharedPtr callback_group_;
+  rclcpp::TimerBase::SharedPtr exec_timer_, safety_timer_, vis_timer_, frontier_timer_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr trigger_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  rclcpp::Publisher<std_msgs::msg::Empty>::SharedPtr replan_pub_, new_pub_;
+  rclcpp::Publisher<bspline::msg::Bspline>::SharedPtr bspline_pub_;
 
   // Swarm state
-  ros::Publisher drone_state_pub_, opt_pub_, opt_res_pub_, swarm_traj_pub_, grid_tour_pub_,
-      hgrid_pub_;
-  ros::Subscriber drone_state_sub_, opt_sub_, opt_res_sub_, swarm_traj_sub_;
-  ros::Timer drone_state_timer_, opt_timer_, swarm_traj_timer_;
+  rclcpp::Publisher<exploration_manager::msg::DroneState>::SharedPtr drone_state_pub_;
+  rclcpp::Publisher<exploration_manager::msg::PairOpt>::SharedPtr opt_pub_;
+  rclcpp::Publisher<exploration_manager::msg::PairOptResponse>::SharedPtr opt_res_pub_;
+  rclcpp::Publisher<bspline::msg::Bspline>::SharedPtr swarm_traj_pub_;
+  rclcpp::Publisher<exploration_manager::msg::GridTour>::SharedPtr grid_tour_pub_;
+  rclcpp::Publisher<exploration_manager::msg::HGrid>::SharedPtr hgrid_pub_;
+  rclcpp::Subscription<exploration_manager::msg::DroneState>::SharedPtr drone_state_sub_;
+  rclcpp::Subscription<exploration_manager::msg::PairOpt>::SharedPtr opt_sub_;
+  rclcpp::Subscription<exploration_manager::msg::PairOptResponse>::SharedPtr opt_res_sub_;
+  rclcpp::Subscription<bspline::msg::Bspline>::SharedPtr swarm_traj_sub_;
+  rclcpp::TimerBase::SharedPtr drone_state_timer_, opt_timer_, swarm_traj_timer_;
 };
 
 }  // namespace fast_planner

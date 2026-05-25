@@ -91,10 +91,12 @@ ament_target_dependencies(traj_server
   visualization_msgs
 )
 
-install(TARGETS plan_manage fast_planner_node traj_server
+install(TARGETS plan_manage
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
+)
+install(TARGETS fast_planner_node traj_server
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/ DESTINATION include)

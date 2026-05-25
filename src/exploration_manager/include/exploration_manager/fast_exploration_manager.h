@@ -1,8 +1,10 @@
 #ifndef _EXPLORATION_MANAGER_H_
 #define _EXPLORATION_MANAGER_H_
 
-#include <ros/ros.h>
 #include <Eigen/Eigen>
+#include <lkh_mtsp_solver/srv/solve_mtsp.hpp>
+#include <lkh_tsp_solver/srv/solve_tsp.hpp>
+#include <rclcpp/rclcpp.hpp>
 #include <memory>
 #include <vector>
 
@@ -30,7 +32,7 @@ public:
   FastExplorationManager();
   ~FastExplorationManager();
 
-  void initialize(ros::NodeHandle& nh);
+  void initialize(const rclcpp::Node::SharedPtr& node);
 
   int planExploreMotion(
       const Vector3d& pos, const Vector3d& vel, const Vector3d& acc, const Vector3d& yaw);
@@ -66,8 +68,11 @@ public:
   // shared_ptr<UniformGrid> uniform_grid_;
 
 private:
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::CallbackGroup::SharedPtr service_callback_group_;
   shared_ptr<EDTEnvironment> edt_environment_;
-  ros::ServiceClient tsp_client_, acvrp_client_;
+  rclcpp::Client<lkh_tsp_solver::srv::SolveTSP>::SharedPtr tsp_client_;
+  rclcpp::Client<lkh_mtsp_solver::srv::SolveMTSP>::SharedPtr mtsp_client_, acvrp_client_;
 
   // Find optimal tour for coarse viewpoints of all frontiers
   void findGlobalTour(const Vector3d& cur_pos, const Vector3d& cur_vel, const Vector3d cur_yaw,
@@ -86,6 +91,12 @@ private:
 
   void findTourOfFrontier(const Vector3d& cur_pos, const Vector3d& cur_vel, const Vector3d& cur_yaw,
       const vector<int>& ftr_ids, const vector<Eigen::Vector3d>& grid_pos, vector<int>& ids);
+
+  template <typename ServiceT>
+  bool callService(
+      const typename rclcpp::Client<ServiceT>::SharedPtr& client,
+      const typename ServiceT::Request::SharedPtr& request,
+      const char* failure_message);
 
 public:
   typedef shared_ptr<FastExplorationManager> Ptr;

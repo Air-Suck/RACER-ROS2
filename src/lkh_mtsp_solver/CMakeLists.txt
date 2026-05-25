@@ -35,10 +35,12 @@ add_executable(mtsp_node
 ament_target_dependencies(mtsp_node rclcpp)
 target_link_libraries(mtsp_node lkh_mtsp_solver_lib "${cpp_typesupport_target}" m)
 
-install(TARGETS lkh_mtsp_solver_lib mtsp_node
+install(TARGETS lkh_mtsp_solver_lib
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
+)
+install(TARGETS mtsp_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/ DESTINATION include)

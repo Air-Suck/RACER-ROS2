@@ -2,10 +2,15 @@
 #define _EXPL_DATA_H_
 
 #include <Eigen/Eigen>
+#include <string>
+#include <utility>
 #include <vector>
-#include <bspline/Bspline.h>
+#include <bspline/msg/bspline.hpp>
+#include <rclcpp/rclcpp.hpp>
 
 using Eigen::Vector3d;
+using std::pair;
+using std::string;
 using std::vector;
 
 namespace fast_planner {
@@ -20,12 +25,12 @@ struct FSMData {
 
   Eigen::Vector3d start_pt_, start_vel_, start_acc_, start_yaw_;  // start state
   vector<Eigen::Vector3d> start_poss;
-  bspline::Bspline newest_traj_;
+  bspline::msg::Bspline newest_traj_;
 
   // Swarm collision avoidance
   bool avoid_collision_, go_back_;
-  ros::Time fsm_init_time_;
-  ros::Time last_check_frontier_time_;
+  rclcpp::Time fsm_init_time_;
+  rclcpp::Time last_check_frontier_time_;
 
   Eigen::Vector3d start_pos_;
 };

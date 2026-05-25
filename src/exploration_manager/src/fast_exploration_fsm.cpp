@@ -5,12 +5,11 @@
 
 #include <exploration_manager/fast_exploration_fsm.h>
 #include <exploration_manager/expl_data.h>
-#include <exploration_manager/HGrid.h>
-#include <exploration_manager/GridTour.h>
 
 #include <plan_env/edt_environment.h>
 #include <plan_env/sdf_map.h>
 #include <plan_env/multi_map_manager.h>
+#include <plan_env/ros2_param.h>
 #include <active_perception/perception_utils.h>
 #include <active_perception/hgrid.h>
 // #include <active_perception/uniform_grid.h>
@@ -20,25 +19,30 @@
 #include <fstream>
 
 using Eigen::Vector4d;
+using std::placeholders::_1;
+using namespace std::chrono_literals;
 
 namespace fast_planner {
-void FastExplorationFSM::init(ros::NodeHandle& nh) {
+void FastExplorationFSM::init(const rclcpp::Node::SharedPtr& node) {
+  node_ = node;
+  callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+
   fp_.reset(new FSMParam);
   fd_.reset(new FSMData);
 
   /*  Fsm param  */
-  nh.param("fsm/thresh_replan1", fp_->replan_thresh1_, -1.0);
-  nh.param("fsm/thresh_replan2", fp_->replan_thresh2_, -1.0);
-  nh.param("fsm/thresh_replan3", fp_->replan_thresh3_, -1.0);
-  nh.param("fsm/replan_time", fp_->replan_time_, -1.0);
-  nh.param("fsm/attempt_interval", fp_->attempt_interval_, 0.2);
-  nh.param("fsm/pair_opt_interval", fp_->pair_opt_interval_, 1.0);
-  nh.param("fsm/repeat_send_num", fp_->repeat_send_num_, 10);
+  fp_->replan_thresh1_ = getParam<double>(node_, "fsm.thresh_replan1", -1.0);
+  fp_->replan_thresh2_ = getParam<double>(node_, "fsm.thresh_replan2", -1.0);
+  fp_->replan_thresh3_ = getParam<double>(node_, "fsm.thresh_replan3", -1.0);
+  fp_->replan_time_ = getParam<double>(node_, "fsm.replan_time", -1.0);
+  fp_->attempt_interval_ = getParam<double>(node_, "fsm.attempt_interval", 0.2);
+  fp_->pair_opt_interval_ = getParam<double>(node_, "fsm.pair_opt_interval", 1.0);
+  fp_->repeat_send_num_ = getParam<int>(node_, "fsm.repeat_send_num", 10);
 
   /* Initialize main modules */
   expl_manager_.reset(new FastExplorationManager);
-  expl_manager_->initialize(nh);
-  visualization_.reset(new PlanningVisualization(nh));
+  expl_manager_->initialize(node_);
+  visualization_.reset(new PlanningVisualization(node_));
 
   planner_manager_ = expl_manager_->planner_manager_;
   state_ = EXPL_STATE::INIT;
@@ -51,63 +55,80 @@ void FastExplorationFSM::init(ros::NodeHandle& nh) {
   fd_->go_back_ = false;
 
   /* Ros sub, pub and timer */
-  exec_timer_ = nh.createTimer(ros::Duration(0.01), &FastExplorationFSM::FSMCallback, this);
-  safety_timer_ = nh.createTimer(ros::Duration(0.05), &FastExplorationFSM::safetyCallback, this);
-  frontier_timer_ = nh.createTimer(ros::Duration(0.5), &FastExplorationFSM::frontierCallback, this);
+  auto sub_options = rclcpp::SubscriptionOptions();
+  sub_options.callback_group = callback_group_;
 
-  trigger_sub_ =
-      nh.subscribe("/move_base_simple/goal", 1, &FastExplorationFSM::triggerCallback, this);
-  odom_sub_ = nh.subscribe("/odom_world", 1, &FastExplorationFSM::odometryCallback, this);
+  exec_timer_ = node_->create_wall_timer(10ms, std::bind(&FastExplorationFSM::FSMCallback, this),
+      callback_group_);
+  safety_timer_ = node_->create_wall_timer(
+      50ms, std::bind(&FastExplorationFSM::safetyCallback, this), callback_group_);
+  frontier_timer_ = node_->create_wall_timer(
+      500ms, std::bind(&FastExplorationFSM::frontierCallback, this), callback_group_);
 
-  replan_pub_ = nh.advertise<std_msgs::Empty>("/planning/replan", 10);
-  new_pub_ = nh.advertise<std_msgs::Empty>("/planning/new", 10);
-  bspline_pub_ = nh.advertise<bspline::Bspline>("/planning/bspline", 10);
+  trigger_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+      "/move_base_simple/goal", 1, std::bind(&FastExplorationFSM::triggerCallback, this, _1),
+      sub_options);
+  odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+      "/odom_world", 1, std::bind(&FastExplorationFSM::odometryCallback, this, _1), sub_options);
+
+  replan_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/replan", 10);
+  new_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/new", 10);
+  bspline_pub_ = node_->create_publisher<bspline::msg::Bspline>("/planning/bspline", 10);
 
   // Swarm, timer, pub and sub
-  drone_state_timer_ =
-      nh.createTimer(ros::Duration(0.04), &FastExplorationFSM::droneStateTimerCallback, this);
-  drone_state_pub_ =
-      nh.advertise<exploration_manager::DroneState>("/swarm_expl/drone_state_send", 10);
-  drone_state_sub_ = nh.subscribe(
-      "/swarm_expl/drone_state_recv", 10, &FastExplorationFSM::droneStateMsgCallback, this);
+  drone_state_timer_ = node_->create_wall_timer(
+      40ms, std::bind(&FastExplorationFSM::droneStateTimerCallback, this), callback_group_);
+  drone_state_pub_ = node_->create_publisher<exploration_manager::msg::DroneState>(
+      "/swarm_expl/drone_state_send", 10);
+  drone_state_sub_ = node_->create_subscription<exploration_manager::msg::DroneState>(
+      "/swarm_expl/drone_state_recv", 10,
+      std::bind(&FastExplorationFSM::droneStateMsgCallback, this, _1), sub_options);
 
-  opt_timer_ = nh.createTimer(ros::Duration(0.05), &FastExplorationFSM::optTimerCallback, this);
-  opt_pub_ = nh.advertise<exploration_manager::PairOpt>("/swarm_expl/pair_opt_send", 10);
-  opt_sub_ = nh.subscribe("/swarm_expl/pair_opt_recv", 100, &FastExplorationFSM::optMsgCallback,
-      this, ros::TransportHints().tcpNoDelay());
+  opt_timer_ = node_->create_wall_timer(
+      50ms, std::bind(&FastExplorationFSM::optTimerCallback, this), callback_group_);
+  opt_pub_ =
+      node_->create_publisher<exploration_manager::msg::PairOpt>("/swarm_expl/pair_opt_send", 10);
+  opt_sub_ = node_->create_subscription<exploration_manager::msg::PairOpt>(
+      "/swarm_expl/pair_opt_recv", 100, std::bind(&FastExplorationFSM::optMsgCallback, this, _1),
+      sub_options);
 
-  opt_res_pub_ =
-      nh.advertise<exploration_manager::PairOptResponse>("/swarm_expl/pair_opt_res_send", 10);
-  opt_res_sub_ = nh.subscribe("/swarm_expl/pair_opt_res_recv", 100,
-      &FastExplorationFSM::optResMsgCallback, this, ros::TransportHints().tcpNoDelay());
+  opt_res_pub_ = node_->create_publisher<exploration_manager::msg::PairOptResponse>(
+      "/swarm_expl/pair_opt_res_send", 10);
+  opt_res_sub_ = node_->create_subscription<exploration_manager::msg::PairOptResponse>(
+      "/swarm_expl/pair_opt_res_recv", 100,
+      std::bind(&FastExplorationFSM::optResMsgCallback, this, _1), sub_options);
 
-  swarm_traj_pub_ = nh.advertise<bspline::Bspline>("/planning/swarm_traj_send", 100);
-  swarm_traj_sub_ =
-      nh.subscribe("/planning/swarm_traj_recv", 100, &FastExplorationFSM::swarmTrajCallback, this);
-  swarm_traj_timer_ =
-      nh.createTimer(ros::Duration(0.1), &FastExplorationFSM::swarmTrajTimerCallback, this);
+  swarm_traj_pub_ = node_->create_publisher<bspline::msg::Bspline>(
+      "/planning/swarm_traj_send", 100);
+  swarm_traj_sub_ = node_->create_subscription<bspline::msg::Bspline>(
+      "/planning/swarm_traj_recv", 100,
+      std::bind(&FastExplorationFSM::swarmTrajCallback, this, _1), sub_options);
+  swarm_traj_timer_ = node_->create_wall_timer(
+      100ms, std::bind(&FastExplorationFSM::swarmTrajTimerCallback, this), callback_group_);
 
-  hgrid_pub_ = nh.advertise<exploration_manager::HGrid>("/swarm_expl/hgrid_send", 10);
-  grid_tour_pub_ = nh.advertise<exploration_manager::GridTour>("/swarm_expl/grid_tour_send", 10);
+  hgrid_pub_ =
+      node_->create_publisher<exploration_manager::msg::HGrid>("/swarm_expl/hgrid_send", 10);
+  grid_tour_pub_ =
+      node_->create_publisher<exploration_manager::msg::GridTour>("/swarm_expl/grid_tour_send", 10);
 }
 
 int FastExplorationFSM::getId() {
   return expl_manager_->ep_->drone_id_;
 }
 
-void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
-  ROS_INFO_STREAM_THROTTLE(
-      1.0, "[FSM]: Drone " << getId() << " state: " << fd_->state_str_[int(state_)]);
+void FastExplorationFSM::FSMCallback() {
+  RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "[FSM]: Drone %d state: %s",
+      getId(), fd_->state_str_[int(state_)].c_str());
 
   switch (state_) {
     case INIT: {
       // Wait for odometry ready
       if (!fd_->have_odom_) {
-        ROS_WARN_THROTTLE(1.0, "no odom");
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "no odom");
         return;
       }
-      if ((ros::Time::now() - fd_->fsm_init_time_).toSec() < 2.0) {
-        ROS_WARN_THROTTLE(1.0, "wait for init");
+      if ((node_->now() - fd_->fsm_init_time_).seconds() < 2.0) {
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "wait for init");
         return;
       }
       // Go to wait trigger when odom is ok
@@ -117,20 +138,21 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
 
     case WAIT_TRIGGER: {
       // Do nothing but wait for trigger
-      ROS_WARN_THROTTLE(1.0, "wait for trigger.");
+      RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "wait for trigger.");
       break;
     }
 
     case FINISH: {
-      ROS_INFO_THROTTLE(1.0, "finish exploration.");
+      RCLCPP_INFO_THROTTLE(
+          node_->get_logger(), *node_->get_clock(), 1000, "finish exploration.");
       break;
     }
 
     case IDLE: {
-      double check_interval = (ros::Time::now() - fd_->last_check_frontier_time_).toSec();
+      double check_interval = (node_->now() - fd_->last_check_frontier_time_).seconds();
       if (check_interval > 100.0) {
         // if (!expl_manager_->updateFrontierStruct(fd_->odom_pos_)) {
-        ROS_WARN("Go back to (0,0,1)");
+        RCLCPP_WARN(node_->get_logger(), "Go back to (0,0,1)");
         // if (getId() == 1) {
         //   expl_manager_->ed_->next_pos_ = Eigen::Vector3d(-3, 1.9, 1);
         // } else
@@ -144,7 +166,7 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
         fd_->go_back_ = true;
         transitState(PLAN_TRAJ, "FSM");
         // } else {
-        //   fd_->last_check_frontier_time_ = ros::Time::now();
+        //   fd_->last_check_frontier_time_ = node_->now();
         // }
       }
       break;
@@ -160,7 +182,7 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
       } else {
         // Replan from non-static state, starting from 'replan_time' seconds later
         LocalTrajData* info = &planner_manager_->local_data_;
-        double t_r = (ros::Time::now() - info->start_time_).toSec() + fp_->replan_time_;
+        double t_r = (node_->now() - info->start_time_).seconds() + fp_->replan_time_;
         fd_->start_pt_ = info->position_traj_.evaluateDeBoorT(t_r);
         fd_->start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_r);
         fd_->start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_r);
@@ -169,17 +191,17 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
         fd_->start_yaw_(2) = info->yawdotdot_traj_.evaluateDeBoorT(t_r)[0];
       }
       // Inform traj_server the replanning
-      replan_pub_.publish(std_msgs::Empty());
+      replan_pub_->publish(std_msgs::msg::Empty());
       int res = callExplorationPlanner();
       if (res == SUCCEED) {
         transitState(PUB_TRAJ, "FSM");
       } else if (res == FAIL) {  // Keep trying to replan
         fd_->static_state_ = true;
-        ROS_WARN("Plan fail");
+        RCLCPP_WARN(node_->get_logger(), "Plan fail");
       } else if (res == NO_GRID) {
         fd_->static_state_ = true;
-        fd_->last_check_frontier_time_ = ros::Time::now();
-        ROS_WARN("No grid");
+        fd_->last_check_frontier_time_ = node_->now();
+        RCLCPP_WARN(node_->get_logger(), "No grid");
         transitState(IDLE, "FSM");
         visualize(1);
         // clearVisMarker();
@@ -188,14 +210,14 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
     }
 
     case PUB_TRAJ: {
-      double dt = (ros::Time::now() - fd_->newest_traj_.start_time).toSec();
+      double dt = (node_->now() - rclcpp::Time(fd_->newest_traj_.start_time)).seconds();
       if (dt > 0) {
-        bspline_pub_.publish(fd_->newest_traj_);
+        bspline_pub_->publish(fd_->newest_traj_);
         fd_->static_state_ = false;
 
         // fd_->newest_traj_.drone_id = planner_manager_->swarm_traj_data_.drone_id_;
         fd_->newest_traj_.drone_id = expl_manager_->ep_->drone_id_;
-        swarm_traj_pub_.publish(fd_->newest_traj_);
+        swarm_traj_pub_->publish(fd_->newest_traj_);
 
         thread vis_thread(&FastExplorationFSM::visualize, this, 2);
         vis_thread.detach();
@@ -205,23 +227,23 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
     }
 
     case EXEC_TRAJ: {
-      auto tn = ros::Time::now();
+      auto tn = node_->now();
       // Check whether replan is needed
       LocalTrajData* info = &planner_manager_->local_data_;
-      double t_cur = (tn - info->start_time_).toSec();
+      double t_cur = (tn - info->start_time_).seconds();
 
       if (!fd_->go_back_) {
         bool need_replan = false;
         if (t_cur > fp_->replan_thresh2_ && expl_manager_->frontier_finder_->isFrontierCovered()) {
-          ROS_WARN("Replan: cluster covered=====================================");
+          RCLCPP_WARN(node_->get_logger(), "Replan: cluster covered=====================================");
           need_replan = true;
         } else if (info->duration_ - t_cur < fp_->replan_thresh1_) {
           // Replan if traj is almost fully executed
-          ROS_WARN("Replan: traj fully executed=================================");
+          RCLCPP_WARN(node_->get_logger(), "Replan: traj fully executed=================================");
           need_replan = true;
         } else if (t_cur > fp_->replan_thresh3_) {
           // Replan after some time
-          ROS_WARN("Replan: periodic call=======================================");
+          RCLCPP_WARN(node_->get_logger(), "Replan: periodic call=======================================");
           need_replan = true;
         }
 
@@ -233,11 +255,11 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
             transitState(PLAN_TRAJ, "FSM");
           } else {
             // No frontier detected, finish exploration
-            fd_->last_check_frontier_time_ = ros::Time::now();
+            fd_->last_check_frontier_time_ = node_->now();
             transitState(IDLE, "FSM");
-            ROS_WARN("Idle since no frontier is detected");
+            RCLCPP_WARN(node_->get_logger(), "Idle since no frontier is detected");
             fd_->static_state_ = true;
-            replan_pub_.publish(std_msgs::Empty());
+            replan_pub_->publish(std_msgs::msg::Empty());
             // clearVisMarker();
             visualize(1);
           }
@@ -246,14 +268,14 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
         // Check if reach goal
         auto pos = info->position_traj_.evaluateDeBoorT(t_cur);
         if ((pos - expl_manager_->ed_->next_pos_).norm() < 1.0) {
-          replan_pub_.publish(std_msgs::Empty());
+          replan_pub_->publish(std_msgs::msg::Empty());
           clearVisMarker();
           transitState(FINISH, "FSM");
           return;
         }
         if (t_cur > fp_->replan_thresh3_ || info->duration_ - t_cur < fp_->replan_thresh1_) {
           // Replan for going back
-          replan_pub_.publish(std_msgs::Empty());
+          replan_pub_->publish(std_msgs::msg::Empty());
           transitState(PLAN_TRAJ, "FSM");
           thread vis_thread(&FastExplorationFSM::visualize, this, 1);
           vis_thread.detach();
@@ -266,7 +288,7 @@ void FastExplorationFSM::FSMCallback(const ros::TimerEvent& e) {
 }
 
 int FastExplorationFSM::callExplorationPlanner() {
-  ros::Time time_r = ros::Time::now() + ros::Duration(fp_->replan_time_);
+  rclcpp::Time time_r = node_->now() + rclcpp::Duration::from_seconds(fp_->replan_time_);
 
   int res;
   if (fd_->avoid_collision_ || fd_->go_back_) {  // Only replan trajectory
@@ -280,15 +302,15 @@ int FastExplorationFSM::callExplorationPlanner() {
 
   if (res == SUCCEED) {
     auto info = &planner_manager_->local_data_;
-    info->start_time_ = (ros::Time::now() - time_r).toSec() > 0 ? ros::Time::now() : time_r;
+    info->start_time_ = (node_->now() - time_r).seconds() > 0 ? node_->now() : time_r;
 
-    bspline::Bspline bspline;
+    bspline::msg::Bspline bspline;
     bspline.order = planner_manager_->pp_.bspline_degree_;
     bspline.start_time = info->start_time_;
     bspline.traj_id = info->traj_id_;
     Eigen::MatrixXd pos_pts = info->position_traj_.getControlPoint();
     for (int i = 0; i < pos_pts.rows(); ++i) {
-      geometry_msgs::Point pt;
+      geometry_msgs::msg::Point pt;
       pt.x = pos_pts(i, 0);
       pt.y = pos_pts(i, 1);
       pt.z = pos_pts(i, 2);
@@ -390,10 +412,10 @@ void FastExplorationFSM::visualize(int content) {
       last_text_num = pts.size();
 
       // // Pub hgrid to ground node
-      // exploration_manager::HGrid hgrid;
-      // hgrid.stamp = ros::Time::now().toSec();
+      // exploration_manager::msg::HGrid hgrid;
+      // hgrid.stamp = node_->now().seconds();
       // for (int i = 0; i < pts1.size(); ++i) {
-      //   geometry_msgs::Point pt1, pt2;
+      //   geometry_msgs::msg::Point pt1, pt2;
       //   pt1.x = pts1[i][0];
       //   pt1.y = pts1[i][1];
       //   pt1.z = pts1[i][2];
@@ -403,7 +425,7 @@ void FastExplorationFSM::visualize(int content) {
       //   pt2.z = pts2[i][2];
       //   hgrid.points2.push_back(pt2);
       // }
-      // hgrid_pub_.publish(hgrid);
+      // hgrid_pub_->publish(hgrid);
     }
 
     auto grid_tour = expl_manager_->ed_->grid_tour_;
@@ -416,17 +438,17 @@ void FastExplorationFSM::visualize(int content) {
         "grid_tour", 0, 6);
 
     // Publish grid tour to ground node
-    exploration_manager::GridTour tour;
+    exploration_manager::msg::GridTour tour;
     for (int i = 0; i < grid_tour.size(); ++i) {
-      geometry_msgs::Point point;
+      geometry_msgs::msg::Point point;
       point.x = grid_tour[i][0];
       point.y = grid_tour[i][1];
       point.z = grid_tour[i][2];
       tour.points.push_back(point);
     }
     tour.drone_id = expl_manager_->ep_->drone_id_;
-    tour.stamp = ros::Time::now().toSec();
-    grid_tour_pub_.publish(tour);
+    tour.stamp = node_->now().seconds();
+    grid_tour_pub_->publish(tour);
 
     // visualization_->drawSpheres(
     //     expl_manager_->ed_->grid_tour_, 0.3, Eigen::Vector4d(0, 1, 0, 1), "grid_tour", 1, 6);
@@ -541,7 +563,7 @@ void FastExplorationFSM::clearVisMarker() {
   // visualization_->drawLines({}, {}, 0.03, Vector4d(1, 0, 0, 1), "current_pose", 0, 6);
 }
 
-void FastExplorationFSM::frontierCallback(const ros::TimerEvent& e) {
+void FastExplorationFSM::frontierCallback() {
   if (state_ == WAIT_TRIGGER) {
     auto ft = expl_manager_->frontier_finder_;
     auto ed = expl_manager_->ed_;
@@ -591,7 +613,8 @@ void FastExplorationFSM::frontierCallback(const ros::TimerEvent& e) {
   }
 }
 
-void FastExplorationFSM::triggerCallback(const geometry_msgs::PoseStampedConstPtr& msg) {
+void FastExplorationFSM::triggerCallback(
+    const geometry_msgs::msg::PoseStamped::ConstSharedPtr& msg) {
 
   // // Debug traj planner
   // Eigen::Vector3d pos;
@@ -608,7 +631,7 @@ void FastExplorationFSM::triggerCallback(const geometry_msgs::PoseStampedConstPt
   fd_->trigger_ = true;
   cout << "Triggered!" << endl;
   fd_->start_pos_ = fd_->odom_pos_;
-  ROS_WARN_STREAM("Start expl pos: " << fd_->start_pos_.transpose());
+  RCLCPP_WARN_STREAM(node_->get_logger(), "Start expl pos: " << fd_->start_pos_.transpose());
 
   if (expl_manager_->updateFrontierStruct(fd_->odom_pos_) != 0) {
     transitState(PLAN_TRAJ, "triggerCallback");
@@ -616,20 +639,20 @@ void FastExplorationFSM::triggerCallback(const geometry_msgs::PoseStampedConstPt
     transitState(FINISH, "triggerCallback");
 }
 
-void FastExplorationFSM::safetyCallback(const ros::TimerEvent& e) {
+void FastExplorationFSM::safetyCallback() {
   if (state_ == EXPL_STATE::EXEC_TRAJ) {
     // Check safety and trigger replan if necessary
     double dist;
     bool safe = planner_manager_->checkTrajCollision(dist);
     if (!safe) {
-      ROS_WARN("Replan: collision detected==================================");
+      RCLCPP_WARN(node_->get_logger(), "Replan: collision detected==================================");
       fd_->avoid_collision_ = true;
       transitState(PLAN_TRAJ, "safetyCallback");
     }
   }
 }
 
-void FastExplorationFSM::odometryCallback(const nav_msgs::OdometryConstPtr& msg) {
+void FastExplorationFSM::odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
   fd_->odom_pos_(0) = msg->pose.pose.position.x;
   fd_->odom_pos_(1) = msg->pose.pose.position.y;
   fd_->odom_pos_(2) = msg->pose.pose.position.z;
@@ -648,21 +671,21 @@ void FastExplorationFSM::odometryCallback(const nav_msgs::OdometryConstPtr& msg)
 
   if (!fd_->have_odom_) {
     fd_->have_odom_ = true;
-    fd_->fsm_init_time_ = ros::Time::now();
+    fd_->fsm_init_time_ = node_->now();
   }
 }
 
 void FastExplorationFSM::transitState(EXPL_STATE new_state, string pos_call) {
   int pre_s = int(state_);
   state_ = new_state;
-  ROS_INFO_STREAM("[" + pos_call + "]: Drone "
-                  << getId()
-                  << " from " + fd_->state_str_[pre_s] + " to " + fd_->state_str_[int(new_state)]);
+  RCLCPP_INFO_STREAM(node_->get_logger(), "[" + pos_call + "]: Drone "
+                                            << getId() << " from " + fd_->state_str_[pre_s]
+                                            << " to " + fd_->state_str_[int(new_state)]);
 }
 
-void FastExplorationFSM::droneStateTimerCallback(const ros::TimerEvent& e) {
+void FastExplorationFSM::droneStateTimerCallback() {
   // Broadcast own state periodically
-  exploration_manager::DroneState msg;
+  exploration_manager::msg::DroneState msg;
   msg.drone_id = getId();
 
   auto& state = expl_manager_->ed_->swarm_state_[msg.drone_id - 1];
@@ -673,12 +696,12 @@ void FastExplorationFSM::droneStateTimerCallback(const ros::TimerEvent& e) {
     state.yaw_ = fd_->odom_yaw_;
   } else {
     LocalTrajData* info = &planner_manager_->local_data_;
-    double t_r = (ros::Time::now() - info->start_time_).toSec();
+    double t_r = (node_->now() - info->start_time_).seconds();
     state.pos_ = info->position_traj_.evaluateDeBoorT(t_r);
     state.vel_ = info->velocity_traj_.evaluateDeBoorT(t_r);
     state.yaw_ = info->yaw_traj_.evaluateDeBoorT(t_r)[0];
   }
-  state.stamp_ = ros::Time::now().toSec();
+  state.stamp_ = node_->now().seconds();
   msg.pos = { float(state.pos_[0]), float(state.pos_[1]), float(state.pos_[2]) };
   msg.vel = { float(state.vel_[0]), float(state.vel_[1]), float(state.vel_[2]) };
   msg.yaw = state.yaw_;
@@ -686,10 +709,11 @@ void FastExplorationFSM::droneStateTimerCallback(const ros::TimerEvent& e) {
   msg.recent_attempt_time = state.recent_attempt_time_;
   msg.stamp = state.stamp_;
 
-  drone_state_pub_.publish(msg);
+  drone_state_pub_->publish(msg);
 }
 
-void FastExplorationFSM::droneStateMsgCallback(const exploration_manager::DroneStateConstPtr& msg) {
+void FastExplorationFSM::droneStateMsgCallback(
+    const exploration_manager::msg::DroneState::ConstSharedPtr& msg) {
   // Update other drones' states
   if (msg->drone_id == getId()) return;
 
@@ -712,7 +736,7 @@ void FastExplorationFSM::droneStateMsgCallback(const exploration_manager::DroneS
   // std::endl; std::cout << drone_state.pos_.transpose() << std::endl;
 }
 
-void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
+void FastExplorationFSM::optTimerCallback() {
   if (state_ == INIT) return;
 
   // Select nearby drone not interacting with recently
@@ -720,7 +744,7 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
   auto& state1 = states[getId() - 1];
   // bool urgent = (state1.grid_ids_.size() <= 1 /* && !state1.grid_ids_.empty() */);
   bool urgent = state1.grid_ids_.empty();
-  auto tn = ros::Time::now().toSec();
+  auto tn = node_->now().seconds();
 
   // Avoid frequent attempt
   if (tn - state1.recent_attempt_time_ < fp_->attempt_interval_) return;
@@ -746,7 +770,7 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
   if (select_id == -1) return;
 
   std::cout << "\nSelect: " << select_id << std::endl;
-  ROS_WARN("Pair opt %d & %d", getId(), select_id);
+  RCLCPP_WARN(node_->get_logger(), "Pair opt %d & %d", getId(), select_id);
 
   // Do pairwise optimization with selected drone, allocate the union of their domiance grids
   unordered_map<int, char> opt_ids_map;
@@ -780,13 +804,13 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
         state2.grid_ids_, state2.grid_ids_, first_ids2, second_ids2);
   }
 
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
 
   vector<int> ego_ids, other_ids;
   expl_manager_->allocateGrids(positions, velocities, { first_ids1, first_ids2 },
       { second_ids1, second_ids2 }, opt_ids, ego_ids, other_ids);
 
-  double alloc_time = (ros::Time::now() - t1).toSec();
+  double alloc_time = (node_->now() - t1).seconds();
 
   std::cout << "Ego1  : ";
   for (auto id : state1.grid_ids_) std::cout << id << ", ";
@@ -812,7 +836,7 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
   std::cout << "cur cost : " << cur_app1 << ", " << cur_app2 << ", " << cur_app1 + cur_app2
             << std::endl;
   if (cur_app1 + cur_app2 > prev_app1 + prev_app2 + 0.1) {
-    ROS_ERROR("Larger cost after reallocation");
+    RCLCPP_ERROR(node_->get_logger(), "Larger cost after reallocation");
     if (state_!=WAIT_TRIGGER) {
       return;
     }
@@ -820,18 +844,18 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
 
   if (!state1.grid_ids_.empty() && !ego_ids.empty() &&
       !expl_manager_->hgrid_->isConsistent(state1.grid_ids_[0], ego_ids[0])) {
-    ROS_ERROR("Path 1 inconsistent");
+    RCLCPP_ERROR(node_->get_logger(), "Path 1 inconsistent");
   }
   if (!state2.grid_ids_.empty() && !other_ids.empty() &&
       !expl_manager_->hgrid_->isConsistent(state2.grid_ids_[0], other_ids[0])) {
-    ROS_ERROR("Path 2 inconsistent");
+    RCLCPP_ERROR(node_->get_logger(), "Path 2 inconsistent");
   }
 
   // Update ego and other dominace grids
   auto last_ids2 = state2.grid_ids_;
 
   // Send the result to selected drone and wait for confirmation
-  exploration_manager::PairOpt opt;
+  exploration_manager::msg::PairOpt opt;
   opt.from_drone_id = getId();
   opt.to_drone_id = select_id;
   // opt.msg_type = 1;
@@ -839,10 +863,10 @@ void FastExplorationFSM::optTimerCallback(const ros::TimerEvent& e) {
   for (auto id : ego_ids) opt.ego_ids.push_back(id);
   for (auto id : other_ids) opt.other_ids.push_back(id);
 
-  for (int i = 0; i < fp_->repeat_send_num_; ++i) opt_pub_.publish(opt);
+  for (int i = 0; i < fp_->repeat_send_num_; ++i) opt_pub_->publish(opt);
 
-  ROS_WARN("Drone %d send opt request to %d, pair opt t: %lf, allocate t: %lf", getId(), select_id,
-      ros::Time::now().toSec() - tn, alloc_time);
+  RCLCPP_WARN(node_->get_logger(), "Drone %d send opt request to %d, pair opt t: %lf, allocate t: %lf",
+      getId(), select_id, node_->now().seconds() - tn, alloc_time);
 
   // Reserve the result and wait...
   auto ed = expl_manager_->ed_;
@@ -866,7 +890,7 @@ void FastExplorationFSM::findUnallocated(const vector<int>& actives, vector<int>
       if (active_map.find(id) != active_map.end()) {
         active_map.erase(id);
       } else {
-        // ROS_ERROR("Inactive grid %d is allocated.", id);
+        // RCLCPP_ERROR(node_->get_logger(), "Inactive grid %d is allocated.", id);
       }
     }
   }
@@ -877,7 +901,8 @@ void FastExplorationFSM::findUnallocated(const vector<int>& actives, vector<int>
   }
 }
 
-void FastExplorationFSM::optMsgCallback(const exploration_manager::PairOptConstPtr& msg) {
+void FastExplorationFSM::optMsgCallback(
+    const exploration_manager::msg::PairOpt::ConstSharedPtr& msg) {
   if (msg->from_drone_id == getId() || msg->to_drone_id != getId()) return;
 
   // Check stamp to avoid unordered/repeated msg
@@ -887,15 +912,15 @@ void FastExplorationFSM::optMsgCallback(const exploration_manager::PairOptConstP
   auto& state1 = expl_manager_->ed_->swarm_state_[msg->from_drone_id - 1];
   auto& state2 = expl_manager_->ed_->swarm_state_[getId() - 1];
 
-  // auto tn = ros::Time::now().toSec();
-  exploration_manager::PairOptResponse response;
+  // auto tn = node_->now().seconds();
+  exploration_manager::msg::PairOptResponse response;
   response.from_drone_id = msg->to_drone_id;
   response.to_drone_id = msg->from_drone_id;
   response.stamp = msg->stamp;  // reply with the same stamp for verificaiton
 
   if (msg->stamp - state2.recent_attempt_time_ < fp_->attempt_interval_) {
     // Just made another pair opt attempt, should reject this attempt to avoid frequent changes
-    ROS_WARN("Reject frequent attempt");
+    RCLCPP_WARN(node_->get_logger(), "Reject frequent attempt");
     response.status = 2;
   } else {
     // No opt attempt recently, and the grid info between drones are consistent, the pair opt
@@ -909,25 +934,25 @@ void FastExplorationFSM::optMsgCallback(const exploration_manager::PairOptConstP
     for (auto id : msg->other_ids) state2.grid_ids_.push_back(id);
 
     state1.recent_interact_time_ = msg->stamp;
-    state2.recent_attempt_time_ = ros::Time::now().toSec();
+    state2.recent_attempt_time_ = node_->now().seconds();
     expl_manager_->ed_->reallocated_ = true;
 
     if (state_ == IDLE && !state2.grid_ids_.empty()) {
       transitState(PLAN_TRAJ, "optMsgCallback");
-      ROS_WARN("Restart after opt!");
+      RCLCPP_WARN(node_->get_logger(), "Restart after opt!");
     }
 
     // if (!check_consistency(tmp1, tmp2)) {
     //   response.status = 2;
-    //   ROS_WARN("Inconsistent grid info, reject pair opt");
+    //   RCLCPP_WARN(node_->get_logger(), "Inconsistent grid info, reject pair opt");
     // } else {
     // }
   }
-  for (int i = 0; i < fp_->repeat_send_num_; ++i) opt_res_pub_.publish(response);
+  for (int i = 0; i < fp_->repeat_send_num_; ++i) opt_res_pub_->publish(response);
 }
 
 void FastExplorationFSM::optResMsgCallback(
-    const exploration_manager::PairOptResponseConstPtr& msg) {
+    const exploration_manager::msg::PairOptResponse::ConstSharedPtr& msg) {
   if (msg->from_drone_id == getId() || msg->to_drone_id != getId()) return;
 
   // Check stamp to avoid unordered/repeated msg
@@ -939,7 +964,7 @@ void FastExplorationFSM::optResMsgCallback(
   if (!ed->wait_response_ || fabs(ed->pair_opt_stamp_ - msg->stamp) > 1e-5) return;
 
   ed->wait_response_ = false;
-  ROS_WARN("get response %d", int(msg->status));
+  RCLCPP_WARN(node_->get_logger(), "get response %d", int(msg->status));
 
   if (msg->status != 1) return;  // Receive 1 for valid opt
 
@@ -947,16 +972,16 @@ void FastExplorationFSM::optResMsgCallback(
   auto& state2 = ed->swarm_state_[msg->from_drone_id - 1];
   state1.grid_ids_ = ed->ego_ids_;
   state2.grid_ids_ = ed->other_ids_;
-  state2.recent_interact_time_ = ros::Time::now().toSec();
+  state2.recent_interact_time_ = node_->now().seconds();
   ed->reallocated_ = true;
 
   if (state_ == IDLE && !state1.grid_ids_.empty()) {
     transitState(PLAN_TRAJ, "optResMsgCallback");
-    ROS_WARN("Restart after opt!");
+    RCLCPP_WARN(node_->get_logger(), "Restart after opt!");
   }
 }
 
-void FastExplorationFSM::swarmTrajCallback(const bspline::BsplineConstPtr& msg) {
+void FastExplorationFSM::swarmTrajCallback(const bspline::msg::Bspline::ConstSharedPtr& msg) {
   // Get newest trajs from other drones, for inter-drone collision avoidance
   auto& sdat = planner_manager_->swarm_traj_data_;
 
@@ -965,7 +990,8 @@ void FastExplorationFSM::swarmTrajCallback(const bspline::BsplineConstPtr& msg) 
 
   // Ignore outdated trajectory
   if (sdat.receive_flags_[msg->drone_id - 1] == true &&
-      msg->start_time.toSec() <= sdat.swarm_trajs_[msg->drone_id - 1].start_time_ + 1e-3)
+      rclcpp::Time(msg->start_time).seconds() <=
+          sdat.swarm_trajs_[msg->drone_id - 1].start_time_ + 1e-3)
     return;
 
   // Convert the msg to B-spline
@@ -994,36 +1020,36 @@ void FastExplorationFSM::swarmTrajCallback(const bspline::BsplineConstPtr& msg) 
 
   sdat.swarm_trajs_[msg->drone_id - 1].setUniformBspline(pos_pts, msg->order, 0.1);
   sdat.swarm_trajs_[msg->drone_id - 1].setKnot(knots);
-  sdat.swarm_trajs_[msg->drone_id - 1].start_time_ = msg->start_time.toSec();
+  sdat.swarm_trajs_[msg->drone_id - 1].start_time_ = rclcpp::Time(msg->start_time).seconds();
   sdat.receive_flags_[msg->drone_id - 1] = true;
 
   if (state_ == EXEC_TRAJ) {
     // Check collision with received trajectory
     if (!planner_manager_->checkSwarmCollision(msg->drone_id)) {
-      ROS_ERROR("Drone %d collide with drone %d.", sdat.drone_id_, msg->drone_id);
+      RCLCPP_ERROR(node_->get_logger(), "Drone %d collide with drone %d.", sdat.drone_id_, msg->drone_id);
       fd_->avoid_collision_ = true;
       transitState(PLAN_TRAJ, "swarmTrajCallback");
     }
   }
 }
 
-void FastExplorationFSM::swarmTrajTimerCallback(const ros::TimerEvent& e) {
+void FastExplorationFSM::swarmTrajTimerCallback() {
   // Broadcast newest traj of this drone to others
   if (state_ == EXEC_TRAJ) {
-    swarm_traj_pub_.publish(fd_->newest_traj_);
+    swarm_traj_pub_->publish(fd_->newest_traj_);
 
   } else if (state_ == WAIT_TRIGGER) {
     // Publish a virtual traj at current pose, to avoid collision
-    bspline::Bspline bspline;
+    bspline::msg::Bspline bspline;
     bspline.order = planner_manager_->pp_.bspline_degree_;
-    bspline.start_time = ros::Time::now();
+    bspline.start_time = node_->now();
     bspline.traj_id = planner_manager_->local_data_.traj_id_;
 
     Eigen::MatrixXd pos_pts(4, 3);
     for (int i = 0; i < 4; ++i) pos_pts.row(i) = fd_->odom_pos_.transpose();
 
     for (int i = 0; i < pos_pts.rows(); ++i) {
-      geometry_msgs::Point pt;
+      geometry_msgs::msg::Point pt;
       pt.x = pos_pts(i, 0);
       pt.y = pos_pts(i, 1);
       pt.z = pos_pts(i, 2);
@@ -1036,7 +1062,7 @@ void FastExplorationFSM::swarmTrajTimerCallback(const ros::TimerEvent& e) {
       bspline.knots.push_back(knots(i));
     }
     bspline.drone_id = expl_manager_->ep_->drone_id_;
-    swarm_traj_pub_.publish(bspline);
+    swarm_traj_pub_->publish(bspline);
   }
 }
 
