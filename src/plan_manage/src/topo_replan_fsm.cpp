@@ -1,45 +1,53 @@
 
 #include <plan_manage/topo_replan_fsm.h>
+#include <plan_env/ros2_param.h>
+
+using namespace std::chrono_literals;
 
 namespace fast_planner {
-void TopoReplanFSM::init(ros::NodeHandle& nh) {
+void TopoReplanFSM::init(const rclcpp::Node::SharedPtr& node) {
+  node_ = node;
   current_wp_ = 0;
   exec_state_ = FSM_EXEC_STATE::INIT;
   have_target_ = false;
   collide_ = false;
 
   /*  fsm param  */
-  nh.param("fsm/flight_type", target_type_, -1);
-  nh.param("fsm/thresh_replan", replan_time_threshold_, -1.0);
-  nh.param("fsm/thresh_no_replan", replan_distance_threshold_, -1.0);
-  nh.param("fsm/waypoint_num", waypoint_num_, -1);
-  nh.param("fsm/act_map", act_map_, false);
+  target_type_ = getParam<int>(node_, "fsm.flight_type", -1);
+  replan_time_threshold_ = getParam<double>(node_, "fsm.thresh_replan", -1.0);
+  replan_distance_threshold_ = getParam<double>(node_, "fsm.thresh_no_replan", -1.0);
+  waypoint_num_ = getParam<int>(node_, "fsm.waypoint_num", -1);
+  act_map_ = getParam<bool>(node_, "fsm.act_map", false);
   for (int i = 0; i < waypoint_num_; i++) {
-    nh.param("fsm/waypoint" + to_string(i) + "_x", waypoints_[i][0], -1.0);
-    nh.param("fsm/waypoint" + to_string(i) + "_y", waypoints_[i][1], -1.0);
-    nh.param("fsm/waypoint" + to_string(i) + "_z", waypoints_[i][2], -1.0);
+    waypoints_[i][0] = getParam<double>(node_, "fsm.waypoint" + to_string(i) + "_x", -1.0);
+    waypoints_[i][1] = getParam<double>(node_, "fsm.waypoint" + to_string(i) + "_y", -1.0);
+    waypoints_[i][2] = getParam<double>(node_, "fsm.waypoint" + to_string(i) + "_z", -1.0);
   }
 
   /* initialize main modules */
   planner_manager_.reset(new FastPlannerManager);
-  planner_manager_->initPlanModules(nh);
-  visualization_.reset(new PlanningVisualization(nh));
+  planner_manager_->initPlanModules(node_);
+  visualization_.reset(new PlanningVisualization(node_));
 
   /* callback */
-  exec_timer_ = nh.createTimer(ros::Duration(0.01), &TopoReplanFSM::execFSMCallback, this);
-  safety_timer_ = nh.createTimer(ros::Duration(0.05), &TopoReplanFSM::checkCollisionCallback, this);
-  // frontier_timer_ = nh.createTimer(ros::Duration(0.1), &TopoReplanFSM::frontierCallback, this);
+  exec_timer_ = node_->create_wall_timer(10ms, std::bind(&TopoReplanFSM::execFSMCallback, this));
+  safety_timer_ =
+      node_->create_wall_timer(50ms, std::bind(&TopoReplanFSM::checkCollisionCallback, this));
+  // frontier_timer_ =
+  //     node_->create_wall_timer(100ms, std::bind(&TopoReplanFSM::frontierCallback, this));
 
-  waypoint_sub_ =
-      nh.subscribe("/waypoint_generator/waypoints", 1, &TopoReplanFSM::waypointCallback, this);
-  odom_sub_ = nh.subscribe("/odom_world", 1, &TopoReplanFSM::odometryCallback, this);
+  waypoint_sub_ = node_->create_subscription<nav_msgs::msg::Path>(
+      "/waypoint_generator/waypoints", 1,
+      std::bind(&TopoReplanFSM::waypointCallback, this, std::placeholders::_1));
+  odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+      "/odom_world", 1, std::bind(&TopoReplanFSM::odometryCallback, this, std::placeholders::_1));
 
-  replan_pub_ = nh.advertise<std_msgs::Empty>("/planning/replan", 20);
-  new_pub_ = nh.advertise<std_msgs::Empty>("/planning/new", 20);
-  bspline_pub_ = nh.advertise<bspline::Bspline>("/planning/bspline", 20);
+  replan_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/replan", 20);
+  new_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/new", 20);
+  bspline_pub_ = node_->create_publisher<bspline::msg::Bspline>("/planning/bspline", 20);
 }
 
-void TopoReplanFSM::waypointCallback(const nav_msgs::PathConstPtr& msg) {
+void TopoReplanFSM::waypointCallback(const nav_msgs::msg::Path::ConstSharedPtr& msg) {
   if (msg->poses[0].pose.position.z < -0.1) return;
   cout << "Triggered!" << endl;
 
@@ -81,7 +89,7 @@ void TopoReplanFSM::waypointCallback(const nav_msgs::PathConstPtr& msg) {
   }
 }
 
-void TopoReplanFSM::odometryCallback(const nav_msgs::OdometryConstPtr& msg) {
+void TopoReplanFSM::odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
   odom_pos_(0) = msg->pose.pose.position.x;
   odom_pos_(1) = msg->pose.pose.position.y;
   odom_pos_(2) = msg->pose.pose.position.z;
@@ -115,7 +123,7 @@ void TopoReplanFSM::printFSMExecState() {
   cout << "state: " + state_str[int(exec_state_)] << endl;
 }
 
-void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
+void TopoReplanFSM::execFSMCallback() {
   static int fsm_num = 0;
   fsm_num++;
   if (fsm_num == 100) {
@@ -152,13 +160,13 @@ void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
       start_yaw_(0) = atan2(rot_x(1), rot_x(0));
       start_yaw_(1) = start_yaw_(2) = 0.0;
 
-      new_pub_.publish(std_msgs::Empty());
+      new_pub_->publish(std_msgs::msg::Empty());
       /* topo path finding and optimization */
       bool success = callTopologicalTraj(1);
       if (success)
         changeFSMExecState(EXEC_TRAJ, "FSM");
       else {
-        ROS_WARN("Replan: retrying============================================");
+        RCLCPP_WARN(node_->get_logger(), "Replan: retrying============================================");
         changeFSMExecState(GEN_NEW_TRAJ, "FSM");
       }
       break;
@@ -168,25 +176,25 @@ void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
       /* determine if need to replan */
 
       GlobalTrajData* global_data = &planner_manager_->global_data_;
-      ros::Time time_now = ros::Time::now();
-      double t_cur = (time_now - global_data->global_start_time_).toSec();
+      rclcpp::Time time_now = node_->now();
+      double t_cur = (time_now - global_data->global_start_time_).seconds();
 
       if (t_cur > global_data->global_duration_ - 1e-2) {
         have_target_ = false;
         changeFSMExecState(WAIT_TARGET, "FSM");
       } else {
         LocalTrajData* info = &planner_manager_->local_data_;
-        t_cur = (time_now - info->start_time_).toSec();
+        t_cur = (time_now - info->start_time_).seconds();
 
         if (t_cur > replan_time_threshold_) {
           if (!global_data->localTrajReachTarget()) {
-            ROS_WARN("Replan: periodic call=======================================");
+            RCLCPP_WARN(node_->get_logger(), "Replan: periodic call=======================================");
             changeFSMExecState(REPLAN_TRAJ, "FSM");
           } else {
             Eigen::Vector3d cur_pos = info->position_traj_.evaluateDeBoorT(t_cur);
             Eigen::Vector3d end_pos = info->position_traj_.evaluateDeBoorT(info->duration_);
             if ((cur_pos - end_pos).norm() > replan_distance_threshold_) {
-              ROS_WARN("Replan: periodic call=======================================");
+              RCLCPP_WARN(node_->get_logger(), "Replan: periodic call=======================================");
               changeFSMExecState(REPLAN_TRAJ, "FSM");
             }
           }
@@ -197,8 +205,8 @@ void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
 
     case REPLAN_TRAJ: {
       LocalTrajData* info = &planner_manager_->local_data_;
-      ros::Time time_now = ros::Time::now();
-      double t_cur = (time_now - info->start_time_).toSec();
+      rclcpp::Time time_now = node_->now();
+      double t_cur = (time_now - info->start_time_).seconds();
 
       start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
       start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
@@ -212,22 +220,22 @@ void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
       if (success) {
         changeFSMExecState(EXEC_TRAJ, "FSM");
       } else {
-        ROS_WARN("Replan fail, retrying...");
+        RCLCPP_WARN(node_->get_logger(), "Replan fail, retrying...");
       }
 
       break;
     }
     case REPLAN_NEW: {
       LocalTrajData* info = &planner_manager_->local_data_;
-      ros::Time time_now = ros::Time::now();
-      double t_cur = (time_now - info->start_time_).toSec();
+      rclcpp::Time time_now = node_->now();
+      double t_cur = (time_now - info->start_time_).seconds();
 
       start_pt_ = info->position_traj_.evaluateDeBoorT(t_cur);
       start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_cur);
       start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_cur);
 
       /* inform server */
-      new_pub_.publish(std_msgs::Empty());
+      new_pub_->publish(std_msgs::msg::Empty());
 
       // bool success = callSearchAndOptimization();
       bool success = callTopologicalTraj(1);
@@ -242,7 +250,7 @@ void TopoReplanFSM::execFSMCallback(const ros::TimerEvent& e) {
   }
 }
 
-void TopoReplanFSM::checkCollisionCallback(const ros::TimerEvent& e) {
+void TopoReplanFSM::checkCollisionCallback() {
   LocalTrajData* info = &planner_manager_->local_data_;
 
   /* ---------- check goal safety ---------- */
@@ -314,13 +322,13 @@ void TopoReplanFSM::checkCollisionCallback(const ros::TimerEvent& e) {
     bool safe = planner_manager_->checkTrajCollision(dist);
     if (!safe) {
       if (dist > 0.2) {
-        ROS_WARN("current traj %lf m to collision", dist);
-        ROS_WARN("Replan: collision detected==================================");
+        RCLCPP_WARN(node_->get_logger(), "current traj %lf m to collision", dist);
+        RCLCPP_WARN(node_->get_logger(), "Replan: collision detected==================================");
         collide_ = true;
         changeFSMExecState(REPLAN_TRAJ, "SAFETY");
       } else {
-        ROS_ERROR("current traj %lf m to collision", dist);
-        replan_pub_.publish(std_msgs::Empty());
+        RCLCPP_ERROR(node_->get_logger(), "current traj %lf m to collision", dist);
+        replan_pub_->publish(std_msgs::msg::Empty());
         have_target_ = false;
         changeFSMExecState(WAIT_TARGET, "SAFETY");
       }
@@ -330,13 +338,14 @@ void TopoReplanFSM::checkCollisionCallback(const ros::TimerEvent& e) {
   }
 }
 
-void TopoReplanFSM::frontierCallback(const ros::TimerEvent& e) {
+void TopoReplanFSM::frontierCallback() {
   if (!have_odom_) return;
   planner_manager_->searchFrontier(odom_pos_);
   visualization_->drawFrontier(planner_manager_->plan_data_.frontiers_);
 }
 
 bool TopoReplanFSM::callSearchAndOptimization() {
+  return false;
 }
 
 bool TopoReplanFSM::callTopologicalTraj(int step) {
@@ -345,18 +354,18 @@ bool TopoReplanFSM::callTopologicalTraj(int step) {
   if (step == 1) plan_success = planner_manager_->planGlobalTraj(start_pt_);
 
   replan_time_.push_back(0.0);
-  auto t1 = ros::Time::now();
+  auto t1 = node_->now();
   plan_success = planner_manager_->topoReplan(collide_);
-  replan_time_[replan_time_.size() - 1] += (ros::Time::now() - t1).toSec();
+  replan_time_[replan_time_.size() - 1] += (node_->now() - t1).seconds();
 
   if (plan_success) {
     if (!act_map_) {
       planner_manager_->planYaw(start_yaw_);
     } else {
       replan_time2_.push_back(0);
-      auto t1 = ros::Time::now();
+      auto t1 = node_->now();
       planner_manager_->planYawActMap(start_yaw_);
-      replan_time2_[replan_time2_.size() - 1] += (ros::Time::now() - t1).toSec();
+      replan_time2_[replan_time2_.size() - 1] += (node_->now() - t1).seconds();
     }
 
     LocalTrajData* locdat = &planner_manager_->local_data_;
@@ -364,7 +373,7 @@ bool TopoReplanFSM::callTopologicalTraj(int step) {
     /* publish newest trajectory to server */
 
     /* publish traj */
-    bspline::Bspline bspline;
+    bspline::msg::Bspline bspline;
     bspline.order = planner_manager_->pp_.bspline_degree_;
     bspline.start_time = locdat->start_time_;
     bspline.traj_id = locdat->traj_id_;
@@ -372,7 +381,7 @@ bool TopoReplanFSM::callTopologicalTraj(int step) {
     Eigen::MatrixXd pos_pts = locdat->position_traj_.getControlPoint();
 
     for (int i = 0; i < pos_pts.rows(); ++i) {
-      geometry_msgs::Point pt;
+      geometry_msgs::msg::Point pt;
       pt.x = pos_pts(i, 0);
       pt.y = pos_pts(i, 1);
       pt.z = pos_pts(i, 2);
@@ -391,7 +400,7 @@ bool TopoReplanFSM::callTopologicalTraj(int step) {
     }
     bspline.yaw_dt = locdat->yaw_traj_.getKnotSpan();
 
-    bspline_pub_.publish(bspline);
+    bspline_pub_->publish(bspline);
 
     /* visualize new trajectories */
 
@@ -439,7 +448,7 @@ bool TopoReplanFSM::callTopologicalTraj(int step) {
     //   mean2 += t;
     // mean1 /= replan_time_.size();
     // mean2 /= replan_time2_.size();
-    // ROS_WARN("Replan number: %d, mean traj: %lf, mean yaw: %lf", replan_time_.size(), mean1,
+    // RCLCPP_WARN(node_->get_logger(), "Replan number: %d, mean traj: %lf, mean yaw: %lf", replan_time_.size(), mean1,
     // mean2);
 
     return true;

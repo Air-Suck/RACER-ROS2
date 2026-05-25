@@ -49,10 +49,13 @@ add_executable(process_msg src/process_msg.cpp)
 ament_target_dependencies(process_msg pcl_conversions rclcpp sensor_msgs)
 target_link_libraries(process_msg ${PCL_LIBRARIES})
 
-install(TARGETS traj_utils process_msg
+install(TARGETS traj_utils
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
+  RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+install(TARGETS process_msg
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/ DESTINATION include)
