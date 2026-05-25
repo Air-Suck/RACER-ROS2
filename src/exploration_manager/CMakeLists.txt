@@ -102,6 +102,7 @@ install(TARGETS exploration_manager_core exploration_node ground_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 ament_export_include_directories(include)
 ament_export_targets(export_${PROJECT_NAME})

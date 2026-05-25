@@ -23,8 +23,10 @@ void solveCallback(
   } else if (request->prob == 2) {
     solveMTSPWithLKH3(mtsp_dir2.c_str());
   } else if (request->prob == 3) {
-    const std::string cmd = "/usr/local/bin/LKH " + mtsp_dir3;
-    std::system(cmd.c_str());
+    const std::string cmd = "lkh3_solver " + mtsp_dir3;
+    if (std::system(cmd.c_str()) != 0) {
+      RCLCPP_ERROR(rclcpp::get_logger("mtsp_node"), "Failed to run bundled LKH3 solver.");
+    }
   }
   response->empty = 0;
 }

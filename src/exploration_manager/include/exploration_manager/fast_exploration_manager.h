@@ -3,7 +3,6 @@
 
 #include <Eigen/Eigen>
 #include <lkh_mtsp_solver/srv/solve_mtsp.hpp>
-#include <lkh_tsp_solver/srv/solve_tsp.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <memory>
 #include <vector>
@@ -71,8 +70,7 @@ private:
   rclcpp::Node::SharedPtr node_;
   rclcpp::CallbackGroup::SharedPtr service_callback_group_;
   shared_ptr<EDTEnvironment> edt_environment_;
-  rclcpp::Client<lkh_tsp_solver::srv::SolveTSP>::SharedPtr tsp_client_;
-  rclcpp::Client<lkh_mtsp_solver::srv::SolveMTSP>::SharedPtr mtsp_client_, acvrp_client_;
+  rclcpp::Client<lkh_mtsp_solver::srv::SolveMTSP>::SharedPtr tsp_client_, acvrp_client_;
 
   // Find optimal tour for coarse viewpoints of all frontiers
   void findGlobalTour(const Vector3d& cur_pos, const Vector3d& cur_vel, const Vector3d cur_yaw,

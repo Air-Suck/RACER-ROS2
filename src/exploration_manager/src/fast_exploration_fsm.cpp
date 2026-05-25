@@ -25,7 +25,7 @@ using namespace std::chrono_literals;
 namespace fast_planner {
 void FastExplorationFSM::init(const rclcpp::Node::SharedPtr& node) {
   node_ = node;
-  callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+  callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
   fp_.reset(new FSMParam);
   fd_.reset(new FSMData);
@@ -210,7 +210,10 @@ void FastExplorationFSM::FSMCallback() {
     }
 
     case PUB_TRAJ: {
-      double dt = (node_->now() - rclcpp::Time(fd_->newest_traj_.start_time)).seconds();
+      double dt =
+          (node_->now() -
+              rclcpp::Time(fd_->newest_traj_.start_time, node_->get_clock()->get_clock_type()))
+              .seconds();
       if (dt > 0) {
         bspline_pub_->publish(fd_->newest_traj_);
         fd_->static_state_ = false;

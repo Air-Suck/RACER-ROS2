@@ -35,6 +35,16 @@ add_executable(mtsp_node
 ament_target_dependencies(mtsp_node rclcpp)
 target_link_libraries(mtsp_node lkh_mtsp_solver_lib "${cpp_typesupport_target}" m)
 
+add_executable(lkh3_solver
+  ${LKH_MTSP_SRCS}
+  LKHmain.c
+)
+target_include_directories(lkh3_solver PRIVATE
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+)
+target_compile_options(lkh3_solver PRIVATE -fcommon)
+target_link_libraries(lkh3_solver m)
+
 install(TARGETS lkh_mtsp_solver_lib
   EXPORT export_${PROJECT_NAME}
   ARCHIVE DESTINATION lib
@@ -42,6 +52,9 @@ install(TARGETS lkh_mtsp_solver_lib
 )
 install(TARGETS mtsp_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
+)
+install(TARGETS lkh3_solver
+  RUNTIME DESTINATION bin
 )
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY resource/ DESTINATION share/${PROJECT_NAME}/resource)

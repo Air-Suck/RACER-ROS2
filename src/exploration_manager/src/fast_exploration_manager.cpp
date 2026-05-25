@@ -11,7 +11,7 @@
 #include <plan_env/edt_environment.h>
 #include <plan_manage/planner_manager.h>
 #include <plan_env/ros2_param.h>
-// #include <lkh_tsp_solver/lkh_interface.h>
+#include <lkh_tsp_solver/lkh_interface.h>
 // #include <lkh_mtsp_solver/lkh3_interface.h>
 
 #include <exploration_manager/expl_data.h>
@@ -98,10 +98,7 @@ void FastExplorationManager::initialize(const rclcpp::Node::SharedPtr& node) {
   planner_manager_->path_finder_->max_search_time_ = 1.0;
 
   service_callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
-  tsp_client_ = node_->create_client<lkh_tsp_solver::srv::SolveTSP>(
-      "/solve_tsp_" + to_string(ep_->drone_id_), rmw_qos_profile_services_default,
-      service_callback_group_);
-  mtsp_client_ = node_->create_client<lkh_mtsp_solver::srv::SolveMTSP>(
+  tsp_client_ = node_->create_client<lkh_mtsp_solver::srv::SolveMTSP>(
       "/solve_tsp_" + to_string(ep_->drone_id_), rmw_qos_profile_services_default,
       service_callback_group_);
   acvrp_client_ = node_->create_client<lkh_mtsp_solver::srv::SolveMTSP>(
@@ -566,11 +563,7 @@ void FastExplorationManager::findGlobalTour(const Vector3d& cur_pos, const Vecto
   prob_file << "EOF";
   prob_file.close();
 
-  // solveTSPLKH((ep_->tsp_dir_ + "/drone_" + to_string(ep_->drone_id_) + ".par").c_str());
-  auto request = std::make_shared<lkh_tsp_solver::srv::SolveTSP::Request>();
-  if (!callService<lkh_tsp_solver::srv::SolveTSP>(tsp_client_, request, "Fail to solve TSP.")) {
-    return;
-  }
+  solveTSPLKH((ep_->tsp_dir_ + "/drone_" + to_string(ep_->drone_id_) + ".par").c_str());
 
   // Read optimal tour from the tour section of result file
   ifstream res_file(ep_->tsp_dir_ + "/drone_" + to_string(ep_->drone_id_) + ".tour");
@@ -978,7 +971,7 @@ bool FastExplorationManager::findGlobalTourOfGrid(const vector<Eigen::Vector3d>&
   auto request = std::make_shared<lkh_mtsp_solver::srv::SolveMTSP::Request>();
   request->prob = 2;
   if (!callService<lkh_mtsp_solver::srv::SolveMTSP>(
-          mtsp_client_, request, "Fail to solve ATSP.")) {
+          tsp_client_, request, "Fail to solve ATSP.")) {
     return false;
   }
 
@@ -1115,7 +1108,7 @@ void FastExplorationManager::findTourOfFrontier(const Vector3d& cur_pos, const V
   auto request = std::make_shared<lkh_mtsp_solver::srv::SolveMTSP::Request>();
   request->prob = 1;
   if (!callService<lkh_mtsp_solver::srv::SolveMTSP>(
-          mtsp_client_, request, "Fail to solve ATSP.")) {
+          tsp_client_, request, "Fail to solve ATSP.")) {
     return;
   }
 

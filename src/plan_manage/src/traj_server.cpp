@@ -182,6 +182,8 @@ void drawCmd(const Eigen::Vector3d& pos, const Eigen::Vector3d& vec, const int& 
 
 void replanCallback(const std_msgs::msg::Empty::ConstSharedPtr& msg) {
   (void)msg;
+  if (!receive_traj_) return;
+
   // Informed of new replan, end the current traj after some time
   const double time_out = 0.2;
   rclcpp::Time time_now = node->now();
@@ -252,7 +254,7 @@ void bsplineCallback(const bspline::msg::Bspline::ConstSharedPtr& msg) {
   Eigen::MatrixXd yaw_pts(msg->yaw_pts.size(), 1);
   for (int i = 0; i < msg->yaw_pts.size(); ++i) yaw_pts(i, 0) = msg->yaw_pts[i];
   NonUniformBspline yaw_traj(yaw_pts, 3, msg->yaw_dt);
-  start_time_ = rclcpp::Time(msg->start_time);
+  start_time_ = rclcpp::Time(msg->start_time, node->get_clock()->get_clock_type());
   traj_id_ = msg->traj_id;
 
   traj_.clear();
@@ -481,6 +483,11 @@ void test() {
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   node = rclcpp::Node::make_shared("traj_server");
+  const auto clock_type = node->get_clock()->get_clock_type();
+  start_time_ = rclcpp::Time(0, 0, clock_type);
+  start_time = rclcpp::Time(0, 0, clock_type);
+  end_time = rclcpp::Time(0, 0, clock_type);
+  last_time = rclcpp::Time(0, 0, clock_type);
 
   auto bspline_sub = node->create_subscription<bspline::msg::Bspline>(
       "planning/bspline", 10, bsplineCallback);
