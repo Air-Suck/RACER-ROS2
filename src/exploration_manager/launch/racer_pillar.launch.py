@@ -16,7 +16,7 @@ MAX_ACC = 1.0
 MAX_YAW_RATE = 0.9
 
 
-def planner_params(drone_id, coverage_metrics, coverage_report_interval_sec):
+def planner_params(drone_id, coverage_metrics, coverage_report_interval_sec, show_grid_text):
     return {
         "sdf_map.resolution": 0.1,
         "sdf_map.map_size_x": MAP_SIZE_X,
@@ -63,6 +63,7 @@ def planner_params(drone_id, coverage_metrics, coverage_report_interval_sec):
         "map_ros.coverage_report_interval": ParameterValue(
             coverage_report_interval_sec, value_type=float),
         "map_ros.frame_id": "world",
+        "visualization.show_grid_text": ParameterValue(show_grid_text, value_type=bool),
         "fsm.thresh_replan1": 0.2,
         "fsm.thresh_replan2": 0.2,
         "fsm.thresh_replan3": 1.5,
@@ -183,7 +184,14 @@ def planner_params(drone_id, coverage_metrics, coverage_report_interval_sec):
     }
 
 
-def drone_nodes(drone_id, init_x, init_y, coverage_metrics, coverage_report_interval_sec):
+def drone_nodes(
+    drone_id,
+    init_x,
+    init_y,
+    coverage_metrics,
+    coverage_report_interval_sec,
+    show_grid_text,
+):
     odom_topic = f"/state_ukf/odom_{drone_id}"
     return [
         Node(
@@ -191,7 +199,8 @@ def drone_nodes(drone_id, init_x, init_y, coverage_metrics, coverage_report_inte
             executable="exploration_node",
             name=f"exploration_node_{drone_id}",
             output="screen",
-            parameters=[planner_params(drone_id, coverage_metrics, coverage_report_interval_sec)],
+            parameters=[planner_params(
+                drone_id, coverage_metrics, coverage_report_interval_sec, show_grid_text)],
             remappings=[
                 ("/odom_world", odom_topic),
                 ("/map_ros/pose", f"/pcl_render_node/sensor_pose_{drone_id}"),
@@ -349,6 +358,7 @@ def generate_launch_description():
     rviz_gl_vendor = LaunchConfiguration("rviz_gl_vendor")
     coverage_metrics = LaunchConfiguration("coverage_metrics")
     coverage_report_interval_sec = LaunchConfiguration("coverage_report_interval_sec")
+    show_grid_text = LaunchConfiguration("show_grid_text")
     map_file = PathJoinSubstitution([FindPackageShare("map_generator"), "resource", "pillar.pcd"])
     rviz_config = PathJoinSubstitution(
         [FindPackageShare("exploration_manager"), "config", "swarm.rviz"])
@@ -374,6 +384,11 @@ def generate_launch_description():
             default_value="1.0",
             description="Seconds between measurement-only SDF map coverage log lines.",
         ),
+        DeclareLaunchArgument(
+            "show_grid_text",
+            default_value="false",
+            description="Show HGrid debug text labels in RViz2.",
+        ),
         Node(
             package="map_generator",
             executable="map_pub",
@@ -390,7 +405,8 @@ def generate_launch_description():
         (4, 1.0, 0.0),
     ]:
         actions.extend(
-            drone_nodes(drone_id, init_x, init_y, coverage_metrics, coverage_report_interval_sec))
+            drone_nodes(drone_id, init_x, init_y, coverage_metrics,
+                        coverage_report_interval_sec, show_grid_text))
 
     actions.append(
         Node(

@@ -86,6 +86,7 @@ private:
   shared_ptr<FSMParam> fp_;
   shared_ptr<FSMData> fd_;
   EXPL_STATE state_;
+  bool show_grid_text_;
 
   /* ROS utils */
   rclcpp::Node::SharedPtr node_;

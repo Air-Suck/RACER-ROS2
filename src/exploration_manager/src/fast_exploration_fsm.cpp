@@ -38,6 +38,7 @@ void FastExplorationFSM::init(const rclcpp::Node::SharedPtr& node) {
   fp_->attempt_interval_ = getParam<double>(node_, "fsm.attempt_interval", 0.2);
   fp_->pair_opt_interval_ = getParam<double>(node_, "fsm.pair_opt_interval", 1.0);
   fp_->repeat_send_num_ = getParam<int>(node_, "fsm.repeat_send_num", 10);
+  show_grid_text_ = getParam<bool>(node_, "visualization.show_grid_text", false);
 
   /* Initialize main modules */
   expl_manager_.reset(new FastExplorationManager);
@@ -401,18 +402,26 @@ void FastExplorationFSM::visualize(int content) {
       expl_manager_->hgrid_->getGridMarker(pts1, pts2);
       visualization_->drawLines(pts1, pts2, 0.05, Eigen::Vector4d(1, 0, 1, 0.5), "partition", 1, 6);
 
-      vector<Eigen::Vector3d> pts;
-      vector<string> texts;
-      expl_manager_->hgrid_->getGridMarker2(pts, texts);
       static int last_text_num = 0;
-      for (int i = 0; i < pts.size(); ++i) {
-        visualization_->drawText(pts[i], texts[i], 1, Eigen::Vector4d(0, 0, 0, 1), "text", i, 6);
+      if (show_grid_text_) {
+        vector<Eigen::Vector3d> pts;
+        vector<string> texts;
+        expl_manager_->hgrid_->getGridMarker2(pts, texts);
+        for (int i = 0; i < pts.size(); ++i) {
+          visualization_->drawText(pts[i], texts[i], 1, Eigen::Vector4d(0, 0, 0, 1), "text", i, 6);
+        }
+        for (int i = pts.size(); i < last_text_num; ++i) {
+          visualization_->drawText(
+              Eigen::Vector3d(0, 0, 0), string(""), 1, Eigen::Vector4d(0, 0, 0, 1), "text", i, 6);
+        }
+        last_text_num = pts.size();
+      } else if (last_text_num > 0) {
+        for (int i = 0; i < last_text_num; ++i) {
+          visualization_->drawText(
+              Eigen::Vector3d(0, 0, 0), string(""), 1, Eigen::Vector4d(0, 0, 0, 1), "text", i, 6);
+        }
+        last_text_num = 0;
       }
-      for (int i = pts.size(); i < last_text_num; ++i) {
-        visualization_->drawText(
-            Eigen::Vector3d(0, 0, 0), string(""), 1, Eigen::Vector4d(0, 0, 0, 1), "text", i, 6);
-      }
-      last_text_num = pts.size();
 
       // // Pub hgrid to ground node
       // exploration_manager::msg::HGrid hgrid;

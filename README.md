@@ -158,7 +158,11 @@ rviz:=false
 rviz_gl_vendor:=mesa
 coverage_metrics:=true
 coverage_report_interval_sec:=1.0
+show_grid_text:=true
 ```
+
+HGrid debug text labels are hidden by default. Set `show_grid_text:=true`
+when you want the numbered grid IDs in RViz2.
 
 Example with coverage logs enabled:
 
