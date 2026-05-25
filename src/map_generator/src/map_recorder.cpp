@@ -1,44 +1,46 @@
+#include <chrono>
+#include <iostream>
+
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
-#include <ros/ros.h>
-#include <sensor_msgs/PointCloud2.h>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 
-using namespace std;
+namespace {
 
 bool finish = false;
 
-void cloudCallback(const sensor_msgs::PointCloud2& msg) {
+void cloudCallback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
   pcl::PointCloud<pcl::PointXYZ> cloud;
-  pcl::fromROSMsg(msg, cloud);
+  pcl::fromROSMsg(*msg, cloud);
   pcl::io::savePCDFileASCII("/home/boboyu/Downloads/tmp.pcd", cloud);
 
-  cout << "map saved." << endl;
+  std::cout << "map saved." << std::endl;
   finish = true;
 }
 
+}  // namespace
+
 int main(int argc, char** argv) {
-  ros::init(argc, argv, "map_recorder");
-  ros::NodeHandle node;
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<rclcpp::Node>("map_recorder");
 
-  // ros::Subscriber cloud_sub = node.subscribe("/map_generator/global_cloud",
-  // 10, cloudCallback);
-  // ros::Subscriber cloud_sub =
-  // node.subscribe("/firefly/nbvPlanner/octomap_pcl", 10, cloudCallback);
+  auto cloud_sub = node->create_subscription<sensor_msgs::msg::PointCloud2>(
+      "/map_generator/global_cloud", 10, cloudCallback);
+  (void)cloud_sub;
 
-  // Generate map by clicking
-  ros::Subscriber cloud_sub =
-      node.subscribe("/map_generator/global_cloud", 10, cloudCallback);
-  ros::Duration(1.0).sleep();
+  rclcpp::sleep_for(std::chrono::seconds(1));
 
-  while (ros::ok()) {
-    ros::spinOnce();
-    ros::Duration(0.1).sleep();
+  rclcpp::Rate rate(10);
+  while (rclcpp::ok()) {
+    rclcpp::spin_some(node);
     if (finish) break;
+    rate.sleep();
   }
 
-  // cout << "finish record map." << endl;
-  ROS_WARN("[Map Recorder]: finish record map.");
+  RCLCPP_WARN(node->get_logger(), "[Map Recorder]: finish record map.");
+  rclcpp::shutdown();
   return 0;
 }
