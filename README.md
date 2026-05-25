@@ -5,6 +5,13 @@ exploration demo. The main runnable scenario is the pillar-map demo with four
 simulated drones, local point-cloud sensing, RACER exploration/planning, and
 RViz2 visualization.
 
+This port is based on the original
+[Robotics-STAR-Lab/RACER](https://github.com/Robotics-STAR-Lab/RACER) codebase,
+which implements rapid collaborative exploration with a decentralized multi-UAV
+system.
+
+![RACER ROS 2 pillar demo in RViz2](docs/assets/racer_pillar_rviz_demo.gif)
+
 All commands below are meant to be run from the repository root. The commands
 use relative paths only.
 
