@@ -2,3 +2,7 @@ build/
 install/
 log/
 upstream_RACER/
+benchmark_results/
+*.bag/
+*.db3
+*.mcap
