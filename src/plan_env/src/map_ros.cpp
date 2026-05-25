@@ -45,6 +45,8 @@ void MapROS::init() {
   show_occ_time_ = getParam<bool>(node_, "map_ros.show_occ_time", false);
   show_esdf_time_ = getParam<bool>(node_, "map_ros.show_esdf_time", false);
   show_all_map_ = getParam<bool>(node_, "map_ros.show_all_map", false);
+  report_coverage_ = getParam<bool>(node_, "map_ros.report_coverage", false);
+  coverage_report_interval_ = getParam<double>(node_, "map_ros.coverage_report_interval", 1.0);
   frame_id_ = getParam<string>(node_, "map_ros.frame_id", "world");
 
   proj_points_.resize(640 * 480 / (skip_pixel_ * skip_pixel_));
@@ -105,6 +107,7 @@ void MapROS::init() {
       std::bind(&MapROS::cloudPoseCallback, this, std::placeholders::_1, std::placeholders::_2));
 
   map_start_time_ = node_->now();
+  last_coverage_report_time_ = rclcpp::Time(0, 0, node_->get_clock()->get_clock_type());
 }
 
 void MapROS::visCallback() {
@@ -123,6 +126,15 @@ void MapROS::visCallback() {
 
   publishUpdateRange();
   // publishDepth();
+
+  if (report_coverage_) {
+    auto now = node_->now();
+    if (last_coverage_report_time_.nanoseconds() == 0 ||
+        (now - last_coverage_report_time_).seconds() >= coverage_report_interval_) {
+      last_coverage_report_time_ = now;
+      reportCoverage();
+    }
+  }
 }
 
 void MapROS::updateESDFCallback() {
@@ -361,6 +373,27 @@ void MapROS::publishMapAll() {
   //               "curve1.txt",
   //     ios::app);
   // file << "time:" << time_now << ",vol:" << known_volumn << std::endl;
+}
+
+void MapROS::reportCoverage() {
+  long known_cells = 0;
+  long total_cells = 0;
+
+  for (int x = map_->mp_->box_min_(0); x < map_->mp_->box_max_(0); ++x)
+    for (int y = map_->mp_->box_min_(1); y < map_->mp_->box_max_(1); ++y)
+      for (int z = map_->mp_->box_min_(2); z < map_->mp_->box_max_(2); ++z) {
+        ++total_cells;
+        if (map_->md_->occupancy_buffer_[map_->toAddress(x, y, z)] >
+            map_->mp_->clamp_min_log_ - 1e-3) {
+          ++known_cells;
+        }
+      }
+
+  const double coverage_percent =
+      total_cells > 0 ? 100.0 * static_cast<double>(known_cells) / static_cast<double>(total_cells)
+                      : 0.0;
+  RCLCPP_INFO(node_->get_logger(), "Map coverage percent: %.3f known_cells=%ld total_cells=%ld",
+      coverage_percent, known_cells, total_cells);
 }
 
 void MapROS::publishMapLocal() {

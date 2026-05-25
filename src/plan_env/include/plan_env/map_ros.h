@@ -49,6 +49,7 @@ private:
   void publishUpdateRange();
   void publishUnknown();
   void publishDepth();
+  void reportCoverage();
 
   void processDepthImage();
 
@@ -92,6 +93,8 @@ private:
   double visualization_truncate_height_, visualization_truncate_low_;
   bool show_esdf_time_, show_occ_time_;
   bool show_all_map_;
+  bool report_coverage_;
+  double coverage_report_interval_;
 
   // data
   // flags of map state
@@ -110,6 +113,7 @@ private:
   default_random_engine eng_;
 
   rclcpp::Time map_start_time_;
+  rclcpp::Time last_coverage_report_time_;
 
   friend SDFMap;
 };

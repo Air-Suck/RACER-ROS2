@@ -1,146 +1,251 @@
-# Fast-Planner
+# RACER ROS 2 Humble Pillar Demo
 
-## News
+This package contains the ROS 2 Humble launch entry point for the RACER
+multi-robot exploration demo in the original lightweight simulation
+environment. The default demo uses the pillar map, four simulated drones,
+RACER's original exploration/planning pipeline, and RViz2 visualization.
 
-This package is under active maintenance. New features will be listed here.
+The ROS 1 upstream checkout under `upstream_RACER/` is kept as reference code.
+Run and build the ROS 2 port from `src/`; do not ask `colcon` to build the
+whole repository root unless you intentionally exclude the upstream reference
+tree.
 
-- The heading (yaw angle) planner which enables smoother change of heading direction is available.
+## What the Pillar Demo Starts
 
-- The online mapping algorithm is now available. It can take in depth image and camera pose pairs as input, do raycasting to update a probabilistic volumetric map, and build a Euclidean signed distance field (ESDF) for the planning system.
+`racer_pillar.launch.py` starts these components:
 
-## Overview
+- `map_generator/map_pub` publishes `pillar.pcd`.
+- Four `exploration_manager/exploration_node` instances run RACER.
+- Four `plan_manage/traj_server` instances execute planned B-spline
+  trajectories.
+- Four `poscmd_2_odom` instances provide the lightweight simulated odometry
+  loop used by the original demo.
+- Four `local_sensing_node/pcl_render_node` instances render local depth/cloud
+  observations from the static pillar map.
+- Four `odom_visualization` instances publish drone visualization markers.
+- RViz2 opens with `config/swarm.rviz` unless `rviz:=false` is passed.
 
-__Fast-Planner__ is a robust and efficient planning system that enables agile and fast autonomous flight for quadrotors.
-It takes in information from odometry, sensor streams (such as depth images and point cloud), and outputs high-quality trajectories within a few milliseconds.
-It can support aggressive and fully autonomous flight even in unknown and cluttered environments.
-Demonstrations about the planner have been reported on the [IEEE Spectrum](https://spectrum.ieee.org/automaton/robotics/robotics-hardware/video-friday-nasa-lemur-robot).
+The configured limits for the pillar launch are:
 
+- Maximum velocity: `1.5 m/s`
+- Maximum acceleration: `1.0 m/s^2`
+- Maximum yaw/angular rate: `0.9 rad/s`
+- SDF resolution: `0.1 m`
+- Exploration box: `x=[-7, 7]`, `y=[-15, 15]`, `z=[0, 1.7]`
 
+## Requirements
 
+- ROS 2 Humble.
+- A working `colcon` build environment.
+- The package dependencies used by this workspace already installed.
+- A graphical desktop or X server for RViz2.
 
-__Authors__: [Boyu Zhou](http://boyuzhou.net), [Fei Gao](https://ustfei.com/) and [Shaojie Shen](http://uav.ust.hk/group/) from the [HUKST Aerial Robotics Group](http://uav.ust.hk/).
+All commands below are run from the repository root. No command depends on a
+machine-specific absolute workspace path.
 
-__Video__:
+## Build
 
-<!-- add some gif of the paper video: -->
-<p align="center">
-  <img src="files/exp1.gif" width = "420" height = "237"/>
-<!-- </p> -->
+Use `--base-paths src` so `colcon` only discovers the ROS 2 packages and does
+not collide with duplicate ROS 1 package names in `upstream_RACER/`.
 
-<!-- <p align="center"> -->
-  <img src="files/exp2.gif" width = "420" height = "237"/>
-</p>
-
-<p align="center">
-  <a href="https://youtu.be/XxBw2nmL8t0" target="_blank"><img src="files/title.png" alt="video" width="480" height="270" border="1" /></a>
-</p>
-
-This package contains the implementation of __Fast-Planner__ (in folder __fast_planner__) and a lightweight
-quadrotor simulator (in __uav_simulator__). Key components are:
-
-- __plan_env__: The online mapping algorithms. It takes in depth image (or point cloud) and camera pose (odometry) pairs as input, do raycasting to update a probabilistic volumetric map, and build an Euclidean signed distance filed (ESDF) for the planning system. 
-- __path_searching__: Front-end path searching algorithms. Currently it includes a kinodynamic version of A* algorithm that respects the dynamics of quadrotors. The standard A* is also available. 
-- __bspline_opt__: The gradient-based trajectory optimization based on B-spline trajectory representation.
-- __plan_manage__: High-level modules that schedule and call the mapping and planning algorithms. Interfaces for launching the whole system, as well as the configuration files are contained here.
-
-If you use __Fast-Planner__ for your application or research, please cite our related paper:
-
-- [__Robust and Efficient Quadrotor Trajectory Generation for Fast Autonomous Flight__](https://ieeexplore.ieee.org/document/8758904), Boyu Zhou, Fei Gao, Luqi Wang, Chuhao Liu and Shaojie Shen, IEEE Robotics and Automation Letters (RA-L), 2019.
-```
-@article{zhou2019robust,
-  title={Robust and efficient quadrotor trajectory generation for fast autonomous flight},
-  author={Zhou, Boyu and Gao, Fei and Wang, Luqi and Liu, Chuhao and Shen, Shaojie},
-  journal={IEEE Robotics and Automation Letters},
-  volume={4},
-  number={4},
-  pages={3529--3536},
-  year={2019},
-  publisher={IEEE}
-}
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install --base-paths src
+source install/setup.bash
 ```
 
+If you changed only `plan_env` or `exploration_manager`, a smaller rebuild is
+usually enough:
 
-## 1. Prerequisites
-
-- Our software is developed and tested in Ubuntu 16.04, [ROS Kinetic](http://wiki.ros.org/kinetic/Installation/Ubuntu). Other version may require minor modification.
-
-- We use [**NLopt**](https://nlopt.readthedocs.io/en/latest/NLopt_Installation) to solve the non-linear optimization problem.
-
-- The __uav_simulator__ depends on the C++ linear algebra library __Armadillo__, which can be installed by ``` sudo apt-get install libarmadillo-dev ```.
-
-- _Optional_: If you want to run the more realistic depth camera in __uav_simulator__, installation of [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) is needed. Otherwise, a less realistic depth sensor model will be used (See section _Use GPU Depth Rendering_ below).
-
-## 2. Build on ROS
-
-After the prerequisites are satisfied, you can clone this repository to your catkin workspace and catkin_make. A new workspace is recommended:
-```
-  cd ${YOUR_WORKSPACE_PATH}/src
-  git clone https://github.com/HKUST-Aerial-Robotics/Fast-Planner.git
-  cd ../
-  catkin_make
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install --base-paths src \
+  --packages-select plan_env exploration_manager
+source install/setup.bash
 ```
 
-### Use GPU Depth Rendering (Optional)
+## Start the Interactive Demo
 
- The **local_sensing** package in __uav_simulator__ has the option of using GPU or CPU to render the depth sensor measurement. By default, it is set to CPU version in CMakeLists:
- 
- ```
- set(ENABLE_CUDA false)
- # set(ENABLE_CUDA true)
- ```
-The GPU version is recommended, because it generates depth images more like a real depth camera.
-If you want to use the GPU depth rendering, set ENABLE_CUDA to true, and also remember to change the 'arch' and 'code' flags according to your graphics card devices. You can check the right code [here](https://github.com/tpruvot/ccminer/wiki/Compatibility).
+Open a terminal at the repository root:
 
-```
-    set(CUDA_NVCC_FLAGS 
-      -gencode arch=compute_61,code=sm_61;
-    ) 
-``` 
-For installation of CUDA, please go to [CUDA ToolKit](https://developer.nvidia.com/cuda-toolkit)
-
-## 3. Run the Simulation
-
-Run [Rviz](http://wiki.ros.org/rviz) with our configuration firstly:
-
-```
-  <!-- go to your workspace and run: -->
-  source devel/setup.bash
-  roslaunch plan_manage rviz.launch
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch exploration_manager racer_pillar.launch.py
 ```
 
-Then run the quadrotor simulator and __Fast-Planner__:
+This starts the full pillar simulation and RViz2. The launch file uses the
+RViz2 config at `src/exploration_manager/config/swarm.rviz`.
 
+If RViz2 has GLX/rendering problems, keep the same launch and force software
+rendering from the shell:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+LIBGL_ALWAYS_SOFTWARE=1 ros2 launch exploration_manager racer_pillar.launch.py \
+  rviz_gl_vendor:=mesa
 ```
-  <!-- open a new terminal, go to your workspace and run: -->
-  source devel/setup.bash
-  roslaunch plan_manage simulation.launch
+
+To run the demo without RViz2:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch exploration_manager racer_pillar.launch.py rviz:=false
 ```
 
-Normally, you will find the randomly generated map and the drone model in ```Rviz```. At this time, you can select a goal for the drone using the ```2D Nav Goal``` tool. When a goal is set successfully, a new trajectory will be generated immediately and executed by the drone. A sample is displayed below:
+## Trigger Exploration
 
-<!-- add some gif here -->
- <p align="center">
-  <img src="files/exp3.gif" width = "640" height = "360"/>
- </p>
+The launch waits for a goal on `/move_base_simple/goal`. You can trigger it in
+RViz2 or from the command line.
 
-## 4. Use in Your Application
+### Option 1: RViz2
 
-If you have successfully run the simulation and want to use __Fast-Planner__ in your project,
-please explore the simulation.launch file.
-Important parameters that may be changed in your usage are contained and documented.
+1. Wait until RViz2 shows the pillar map/grid and the left display tree is
+   loaded.
+2. Select the `2D Goal Pose` tool in the RViz2 toolbar.
+3. Click near the center of the map and drag to set a heading.
+4. The four drones should leave `IDLE`, plan, and begin exploring.
 
-Note that in our configuration, the size of depth image is 640x480. 
-For higher map fusion efficiency we do downsampling (in kino_algorithm.xml, skip_pixel = 2).
-If you use depth images with lower resolution (like 256x144), you might disable the downsampling by setting skip_pixel = 1. Also, the _depth_scaling_factor_ is set to 1000, which may need to be changed according to your device.
+### Option 2: Terminal Trigger
 
-Finally, please kindly give a STAR to this repo if it helps your research or work, thanks! :)
+Open a second terminal at the repository root:
 
-## 5. Acknowledgements
-  We use **NLopt** for non-linear optimization.
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+timeout 10 ros2 topic pub -r 10 /move_base_simple/goal \
+  geometry_msgs/msg/PoseStamped \
+  "{header: {frame_id: world}, pose: {position: {x: 0.0, y: 0.0, z: 1.0}, orientation: {w: 1.0}}}"
+```
 
-## 6. Licence
-The source code is released under [GPLv3](http://www.gnu.org/licenses/) license.
+The repeated publish is intentional. It gives all exploration nodes enough time
+to receive the same start goal.
 
+## What to Watch in RViz2
 
-## 7. Disclaimer
-This is research code, it is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of merchantability or fitness for a particular purpose.
+The default RViz2 config visualizes the same RACER surfaces used by the demo:
+
+- `/map_generator/global_cloud`: pillar map.
+- `/sdf_map/occupancy_all_<id>` and `/sdf_map/occupancy_local_<id>`:
+  per-drone occupied map.
+- `/planning_vis/frontier_<id>`: frontier clusters.
+- `/planning_vis/viewpoints_<id>`: candidate viewpoints.
+- `/planning_vis/trajectory_<id>` and `/planning/travel_traj_<id>`:
+  planned/executed trajectories.
+- `/planning/position_cmd_vis_<id>`: command path visualization.
+- `/odom_visualization/robot_<id>` and related odometry displays:
+  drone pose markers.
+
+When exploration finishes, each exploration node logs `No grid`. The trajectory
+servers also print a summary line:
+
+```text
+Drone <id>, [<time>,<length>,<velocity>,<energy>], [time, length, vel, energy]
+```
+
+For the pillar scene, a typical completed run finishes in roughly `40-60 s`.
+Path length varies by run because the original RACER planner and map update
+timing are not deterministic.
+
+## Run a Clean Benchmark
+
+The benchmark wrapper repeatedly starts a clean pillar launch, publishes the
+same goal, waits for completion, and writes CSV/log artifacts under
+`benchmark_results/`.
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+tools/benchmark_pillar.sh --runs 10 --timeout-sec 180 \
+  --output benchmark_results/pillar_runs_10.csv \
+  --log-dir benchmark_results/logs_10
+```
+
+The CSV contains:
+
+- `exploration_time_sec`
+- `total_path_length_m`
+- `wall_time_sec`
+- `completion_mode`
+- `coverage_percent`
+- `coverage_min_percent`
+- `coverage_max_percent`
+- `coverage_drone_<id>_percent`
+
+The coverage columns are measurement-only. They do not change RACER planning.
+Coverage is computed as known SDF voxels divided by total voxels inside the
+configured exploration box.
+
+## Launch Arguments
+
+Useful arguments for `racer_pillar.launch.py`:
+
+```bash
+rviz:=true|false
+rviz_gl_vendor:=mesa
+coverage_metrics:=true|false
+coverage_report_interval_sec:=1.0
+```
+
+Examples:
+
+```bash
+# Full demo with RViz2
+ros2 launch exploration_manager racer_pillar.launch.py
+
+# Headless demo
+ros2 launch exploration_manager racer_pillar.launch.py rviz:=false
+
+# Demo with coverage log lines
+ros2 launch exploration_manager racer_pillar.launch.py \
+  coverage_metrics:=true coverage_report_interval_sec:=1.0
+```
+
+## Troubleshooting
+
+### `Duplicate package names not supported`
+
+Build only the ROS 2 source tree:
+
+```bash
+colcon build --symlink-install --base-paths src
+```
+
+This avoids duplicate package names from `upstream_RACER/`.
+
+### RViz2 opens but the scene is blank
+
+Check that the launch is still running and topics are available:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 topic list | grep -E "map_generator|sdf_map|planning_vis|odom_visualization"
+```
+
+If topics exist but RViz2 does not render, restart with software rendering:
+
+```bash
+LIBGL_ALWAYS_SOFTWARE=1 ros2 launch exploration_manager racer_pillar.launch.py \
+  rviz_gl_vendor:=mesa
+```
+
+### Exploration does not start
+
+Publish the goal again from a second terminal:
+
+```bash
+timeout 10 ros2 topic pub -r 10 /move_base_simple/goal \
+  geometry_msgs/msg/PoseStamped \
+  "{header: {frame_id: world}, pose: {position: {x: 0.0, y: 0.0, z: 1.0}, orientation: {w: 1.0}}}"
+```
+
+Then watch the launch terminal for state transitions from `IDLE` to planning
+states.
+
+### Stop a run
+
+Press `Ctrl-C` in the launch terminal. For a new clean run, start the launch
+again from a fresh terminal after sourcing `install/setup.bash`.

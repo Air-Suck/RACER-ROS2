@@ -26,15 +26,27 @@ PROCESS_NAMES = {
 
 METRIC_RE = re.compile(r"Drone (\d), \[([^,]+),([^,]+),([^,]+),([^\]]+)\]")
 NO_GRID_RE = re.compile(r"\[exploration_node_(\d+)\]: No grid")
+COVERAGE_RE = re.compile(
+    r"\[exploration_node_(\d+)\]: Map coverage percent: ([0-9.]+) "
+    r"known_cells=(\d+) total_cells=(\d+)"
+)
 FATAL_RE = re.compile(
     r"process has died|Segmentation|terminate called|can't subtract|Failed to run|/usr/local/bin/LKH|Traceback|Exception"
 )
 
 
 @dataclass
+class CoverageSample:
+    percent: float
+    known_cells: int
+    total_cells: int
+
+
+@dataclass
 class RunLog:
     metrics: Dict[int, Tuple[float, float, float, float]] = field(default_factory=dict)
     no_grid: Set[int] = field(default_factory=set)
+    coverage: Dict[int, CoverageSample] = field(default_factory=dict)
     fatal_lines: List[str] = field(default_factory=list)
     last_no_grid_wall: Optional[float] = None
     last_metric_change_wall: Optional[float] = None
@@ -52,6 +64,15 @@ class RunLog:
         if no_grid:
             self.no_grid.add(int(no_grid.group(1)))
             self.last_no_grid_wall = time.monotonic()
+
+        coverage = COVERAGE_RE.search(line)
+        if coverage:
+            drone_id = int(coverage.group(1))
+            self.coverage[drone_id] = CoverageSample(
+                percent=float(coverage.group(2)),
+                known_cells=int(coverage.group(3)),
+                total_cells=int(coverage.group(4)),
+            )
 
         if FATAL_RE.search(line):
             self.fatal_lines.append(line.strip())
@@ -76,6 +97,17 @@ class RunLog:
             return sorted(set(DRONES) - self.no_grid)
         return []
 
+    def missing_coverage(self) -> List[int]:
+        if set(DRONES) - self.coverage.keys():
+            return sorted(set(DRONES) - self.coverage.keys())
+        return []
+
+    def coverage_summary(self) -> Tuple[float, float, float]:
+        values = [self.coverage[drone_id].percent for drone_id in sorted(self.coverage)]
+        if not values:
+            return 0.0, 0.0, 0.0
+        return sum(values) / len(values), min(values), max(values)
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run clean ROS2 RACER pillar benchmark trials.")
@@ -84,6 +116,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--trigger-delay-sec", type=float, default=10.0)
     parser.add_argument("--completion-grace-sec", type=float, default=3.0)
     parser.add_argument("--metrics-stable-sec", type=float, default=20.0)
+    parser.add_argument("--coverage", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--coverage-report-interval-sec", type=float, default=1.0)
     parser.add_argument("--output", default="benchmark_results/pillar_runs.csv")
     parser.add_argument("--log-dir", default="benchmark_results/logs")
     return parser.parse_args()
@@ -127,10 +161,18 @@ def cleanup_processes(timeout_sec: float = 5.0) -> None:
             pass
 
 
-def start_launch(log_path: Path, run_log: RunLog) -> subprocess.Popen:
+def start_launch(log_path: Path, run_log: RunLog, args: argparse.Namespace) -> subprocess.Popen:
     log_file = log_path.open("w", buffering=1)
+    launch_args = ["ros2", "launch", "exploration_manager", "racer_pillar.launch.py", "rviz:=false"]
+    if args.coverage:
+        launch_args.extend(
+            [
+                "coverage_metrics:=true",
+                f"coverage_report_interval_sec:={args.coverage_report_interval_sec}",
+            ]
+        )
     proc = subprocess.Popen(
-        ["ros2", "launch", "exploration_manager", "racer_pillar.launch.py", "rviz:=false"],
+        launch_args,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -197,7 +239,7 @@ def publish_trigger(trigger_log_path: Path) -> subprocess.Popen:
     )
 
 
-def run_once(run_id: int, args: argparse.Namespace) -> Dict[str, float]:
+def run_once(run_id: int, args: argparse.Namespace) -> Dict[str, Any]:
     cleanup_processes()
     subprocess.run(["ros2", "daemon", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -206,7 +248,7 @@ def run_once(run_id: int, args: argparse.Namespace) -> Dict[str, float]:
     log_dir.mkdir(parents=True, exist_ok=True)
     launch_log = log_dir / f"pillar_run_{run_id}.log"
     trigger_log = log_dir / f"pillar_run_{run_id}_trigger.log"
-    proc = start_launch(launch_log, run_log)
+    proc = start_launch(launch_log, run_log, args)
     trigger_proc: Optional[subprocess.Popen] = None
 
     try:
@@ -232,16 +274,27 @@ def run_once(run_id: int, args: argparse.Namespace) -> Dict[str, float]:
             trigger_proc.wait(timeout=5)
 
         metrics = run_log.metrics
+        missing_coverage = run_log.missing_coverage()
+        if args.coverage and missing_coverage:
+            raise RuntimeError(f"run {run_id} missing coverage metrics from drones {missing_coverage}")
+
         exploration_time = max(metrics[drone_id][0] for drone_id in DRONES)
         total_length = sum(metrics[drone_id][1] for drone_id in DRONES)
         completion_mode = run_log.completion_mode(args.completion_grace_sec, args.metrics_stable_sec)
-        return {
+        coverage_avg, coverage_min, coverage_max = run_log.coverage_summary()
+        row: Dict[str, Any] = {
             "run": run_id,
             "exploration_time_sec": exploration_time,
             "total_path_length_m": total_length,
             "wall_time_sec": time.monotonic() - trigger_wall,
             "completion_mode": completion_mode or "unknown",
+            "coverage_percent": coverage_avg,
+            "coverage_min_percent": coverage_min,
+            "coverage_max_percent": coverage_max,
         }
+        for drone_id in DRONES:
+            row[f"coverage_drone_{drone_id}_percent"] = run_log.coverage[drone_id].percent
+        return row
     finally:
         if trigger_proc is not None and trigger_proc.poll() is None:
             trigger_proc.terminate()
@@ -263,6 +316,13 @@ def write_csv(path: Path, rows: List[Dict[str, Any]]) -> None:
                 "total_path_length_m",
                 "wall_time_sec",
                 "completion_mode",
+                "coverage_percent",
+                "coverage_min_percent",
+                "coverage_max_percent",
+                "coverage_drone_1_percent",
+                "coverage_drone_2_percent",
+                "coverage_drone_3_percent",
+                "coverage_drone_4_percent",
             ],
         )
         writer.writeheader()
@@ -279,14 +339,16 @@ def main() -> int:
         print(
             "run={run} exploration_time_sec={exploration_time_sec:.3f} "
             "total_path_length_m={total_path_length_m:.3f} wall_time_sec={wall_time_sec:.3f} "
-            "completion_mode={completion_mode}".format(**row),
+            "completion_mode={completion_mode} coverage_percent={coverage_percent:.3f}".format(**row),
             flush=True,
         )
 
     avg_time = sum(row["exploration_time_sec"] for row in rows) / len(rows)
     avg_length = sum(row["total_path_length_m"] for row in rows) / len(rows)
+    avg_coverage = sum(row["coverage_percent"] for row in rows) / len(rows)
     print(f"average_exploration_time_sec={avg_time:.3f}")
     print(f"average_total_path_length_m={avg_length:.3f}")
+    print(f"average_coverage_percent={avg_coverage:.3f}")
     return 0
 
 

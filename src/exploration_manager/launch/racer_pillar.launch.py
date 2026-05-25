@@ -3,6 +3,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -15,7 +16,7 @@ MAX_ACC = 1.0
 MAX_YAW_RATE = 0.9
 
 
-def planner_params(drone_id):
+def planner_params(drone_id, coverage_metrics, coverage_report_interval_sec):
     return {
         "sdf_map.resolution": 0.1,
         "sdf_map.map_size_x": MAP_SIZE_X,
@@ -58,6 +59,9 @@ def planner_params(drone_id):
         "map_ros.show_occ_time": False,
         "map_ros.show_esdf_time": False,
         "map_ros.show_all_map": True,
+        "map_ros.report_coverage": ParameterValue(coverage_metrics, value_type=bool),
+        "map_ros.coverage_report_interval": ParameterValue(
+            coverage_report_interval_sec, value_type=float),
         "map_ros.frame_id": "world",
         "fsm.thresh_replan1": 0.2,
         "fsm.thresh_replan2": 0.2,
@@ -179,7 +183,7 @@ def planner_params(drone_id):
     }
 
 
-def drone_nodes(drone_id, init_x, init_y):
+def drone_nodes(drone_id, init_x, init_y, coverage_metrics, coverage_report_interval_sec):
     odom_topic = f"/state_ukf/odom_{drone_id}"
     return [
         Node(
@@ -187,7 +191,7 @@ def drone_nodes(drone_id, init_x, init_y):
             executable="exploration_node",
             name=f"exploration_node_{drone_id}",
             output="screen",
-            parameters=[planner_params(drone_id)],
+            parameters=[planner_params(drone_id, coverage_metrics, coverage_report_interval_sec)],
             remappings=[
                 ("/odom_world", odom_topic),
                 ("/map_ros/pose", f"/pcl_render_node/sensor_pose_{drone_id}"),
@@ -343,6 +347,8 @@ def drone_nodes(drone_id, init_x, init_y):
 def generate_launch_description():
     rviz_enabled = LaunchConfiguration("rviz")
     rviz_gl_vendor = LaunchConfiguration("rviz_gl_vendor")
+    coverage_metrics = LaunchConfiguration("coverage_metrics")
+    coverage_report_interval_sec = LaunchConfiguration("coverage_report_interval_sec")
     map_file = PathJoinSubstitution([FindPackageShare("map_generator"), "resource", "pillar.pcd"])
     rviz_config = PathJoinSubstitution(
         [FindPackageShare("exploration_manager"), "config", "swarm.rviz"])
@@ -357,6 +363,16 @@ def generate_launch_description():
             "rviz_gl_vendor",
             default_value="mesa",
             description="GLX vendor used by RViz2. Use mesa when the NVIDIA GLX path is unavailable.",
+        ),
+        DeclareLaunchArgument(
+            "coverage_metrics",
+            default_value="false",
+            description="Log measurement-only SDF map coverage percentages.",
+        ),
+        DeclareLaunchArgument(
+            "coverage_report_interval_sec",
+            default_value="1.0",
+            description="Seconds between measurement-only SDF map coverage log lines.",
         ),
         Node(
             package="map_generator",
@@ -373,7 +389,8 @@ def generate_launch_description():
         (3, 1.0, -1.0),
         (4, 1.0, 0.0),
     ]:
-        actions.extend(drone_nodes(drone_id, init_x, init_y))
+        actions.extend(
+            drone_nodes(drone_id, init_x, init_y, coverage_metrics, coverage_report_interval_sec))
 
     actions.append(
         Node(
