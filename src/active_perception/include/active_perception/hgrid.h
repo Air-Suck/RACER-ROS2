@@ -1,7 +1,7 @@
 #ifndef _HGRID_H_
 #define _HGRID_H_
 
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 #include <Eigen/Eigen>
 #include <memory>
 #include <vector>
@@ -32,7 +32,7 @@ class UniformGrid;
 class HGrid {
 
 public:
-  HGrid(const shared_ptr<EDTEnvironment>& edt, ros::NodeHandle& nh);
+  HGrid(const shared_ptr<EDTEnvironment>& edt, const rclcpp::Node::SharedPtr& node);
   ~HGrid();
 
   void updateGridData(const int& drone_id, vector<int>& grid_ids, bool reallocated,

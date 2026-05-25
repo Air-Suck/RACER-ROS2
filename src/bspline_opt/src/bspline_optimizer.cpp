@@ -1,5 +1,6 @@
 #include "bspline_opt/bspline_optimizer.h"
 #include <plan_env/edt_environment.h>
+#include <plan_env/ros2_param.h>
 #include <plan_env/sdf_map.h>
 #include <thread>
 
@@ -24,37 +25,37 @@ const int BsplineOptimizer::NORMAL_PHASE =
     BsplineOptimizer::SMOOTHNESS | BsplineOptimizer::DISTANCE | BsplineOptimizer::FEASIBILITY |
     BsplineOptimizer::START | BsplineOptimizer::END;
 
-void BsplineOptimizer::setParam(ros::NodeHandle& nh) {
-  nh.param("optimization/ld_smooth", ld_smooth_, -1.0);
-  nh.param("optimization/ld_dist", ld_dist_, -1.0);
-  nh.param("optimization/ld_feasi", ld_feasi_, -1.0);
-  nh.param("optimization/ld_start", ld_start_, -1.0);
-  nh.param("optimization/ld_end", ld_end_, -1.0);
-  nh.param("optimization/ld_guide", ld_guide_, -1.0);
-  nh.param("optimization/ld_waypt", ld_waypt_, -1.0);
-  nh.param("optimization/ld_view", ld_view_, -1.0);
-  nh.param("optimization/ld_time", ld_time_, -1.0);
-  nh.param("optimization/ld_swarm", ld_swarm_, -1.0);
+void BsplineOptimizer::setParam(const rclcpp::Node::SharedPtr& node) {
+  ld_smooth_ = getParam<double>(node, "optimization.ld_smooth", -1.0);
+  ld_dist_ = getParam<double>(node, "optimization.ld_dist", -1.0);
+  ld_feasi_ = getParam<double>(node, "optimization.ld_feasi", -1.0);
+  ld_start_ = getParam<double>(node, "optimization.ld_start", -1.0);
+  ld_end_ = getParam<double>(node, "optimization.ld_end", -1.0);
+  ld_guide_ = getParam<double>(node, "optimization.ld_guide", -1.0);
+  ld_waypt_ = getParam<double>(node, "optimization.ld_waypt", -1.0);
+  ld_view_ = getParam<double>(node, "optimization.ld_view", -1.0);
+  ld_time_ = getParam<double>(node, "optimization.ld_time", -1.0);
+  ld_swarm_ = getParam<double>(node, "optimization.ld_swarm", -1.0);
 
-  nh.param("optimization/dist0", dist0_, -1.0);
-  nh.param("optimization/swarm_safe_dist", swarm_safe_dist_, -1.0);
-  nh.param("optimization/max_vel", max_vel_, -1.0);
-  nh.param("optimization/max_acc", max_acc_, -1.0);
-  nh.param("optimization/dlmin", dlmin_, -1.0);
-  nh.param("optimization/wnl", wnl_, -1.0);
+  dist0_ = getParam<double>(node, "optimization.dist0", -1.0);
+  swarm_safe_dist_ = getParam<double>(node, "optimization.swarm_safe_dist", -1.0);
+  max_vel_ = getParam<double>(node, "optimization.max_vel", -1.0);
+  max_acc_ = getParam<double>(node, "optimization.max_acc", -1.0);
+  dlmin_ = getParam<double>(node, "optimization.dlmin", -1.0);
+  wnl_ = getParam<double>(node, "optimization.wnl", -1.0);
 
-  nh.param("optimization/max_iteration_num1", max_iteration_num_[0], -1);
-  nh.param("optimization/max_iteration_num2", max_iteration_num_[1], -1);
-  nh.param("optimization/max_iteration_num3", max_iteration_num_[2], -1);
-  nh.param("optimization/max_iteration_num4", max_iteration_num_[3], -1);
-  nh.param("optimization/max_iteration_time1", max_iteration_time_[0], -1.0);
-  nh.param("optimization/max_iteration_time2", max_iteration_time_[1], -1.0);
-  nh.param("optimization/max_iteration_time3", max_iteration_time_[2], -1.0);
-  nh.param("optimization/max_iteration_time4", max_iteration_time_[3], -1.0);
+  max_iteration_num_[0] = getParam<int>(node, "optimization.max_iteration_num1", -1);
+  max_iteration_num_[1] = getParam<int>(node, "optimization.max_iteration_num2", -1);
+  max_iteration_num_[2] = getParam<int>(node, "optimization.max_iteration_num3", -1);
+  max_iteration_num_[3] = getParam<int>(node, "optimization.max_iteration_num4", -1);
+  max_iteration_time_[0] = getParam<double>(node, "optimization.max_iteration_time1", -1.0);
+  max_iteration_time_[1] = getParam<double>(node, "optimization.max_iteration_time2", -1.0);
+  max_iteration_time_[2] = getParam<double>(node, "optimization.max_iteration_time3", -1.0);
+  max_iteration_time_[3] = getParam<double>(node, "optimization.max_iteration_time4", -1.0);
 
-  nh.param("optimization/algorithm1", algorithm1_, -1);
-  nh.param("optimization/algorithm2", algorithm2_, -1);
-  nh.param("manager/bspline_degree", bspline_degree_, 3);
+  algorithm1_ = getParam<int>(node, "optimization.algorithm1", -1);
+  algorithm2_ = getParam<int>(node, "optimization.algorithm2", -1);
+  bspline_degree_ = getParam<int>(node, "manager.bspline_degree", 3);
 
   time_lb_ = -1;  // Not used by in most case
 }
@@ -119,7 +120,7 @@ void BsplineOptimizer::setSwarmTrajs(const vector<NonUniformBspline>& trajs) {
 void BsplineOptimizer::optimize(Eigen::MatrixXd& points, double& dt, const int& cost_function,
     const int& max_num_id, const int& max_time_id) {
   if (start_state_.empty()) {
-    ROS_ERROR("Initial state undefined!");
+    RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"), "Initial state undefined!");
     return;
   }
   control_points_ = points;
@@ -138,7 +139,7 @@ void BsplineOptimizer::optimize(Eigen::MatrixXd& points, double& dt, const int& 
   optimize_time_ = cost_function_ & MINTIME;
   variable_num_ = optimize_time_ ? dim_ * point_num_ + 1 : dim_ * point_num_;
   if (variable_num_ <= 0) {
-    ROS_ERROR("Empty varibale to optimization solver.");
+    RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"), "Empty varibale to optimization solver.");
     return;
   }
 
@@ -163,7 +164,7 @@ void BsplineOptimizer::optimize(Eigen::MatrixXd& points, double& dt, const int& 
   g_swarm_.resize(point_num_);
 
   comb_time = 0.0;
-  plan_start_time_ = ros::Time::now().toSec();
+  plan_start_time_ = rclcpp::Clock().now().seconds();
 
   optimize();
 
@@ -218,7 +219,8 @@ void BsplineOptimizer::optimize() {
     opt.set_upper_bounds(ub);
   }
 
-  auto t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds();
+  (void)t1;
   try {
     double final_cost;
     nlopt::result result = opt.optimize(q, final_cost);
@@ -578,7 +580,7 @@ void BsplineOptimizer::combineCost(
     // }
   }
 
-  ros::Time t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds();
 
   for (int i = 0; i < point_num_; ++i) {
     for (int j = 0; j < dim_; ++j) g_q_[i][j] = x[dim_ * i + j];
@@ -664,7 +666,7 @@ void BsplineOptimizer::combineCost(
       for (int j = 0; j < dim_; j++) grad[dim_ * i + j] += ld_swarm_ * g_swarm_[i](j);
   }
 
-  comb_time += (ros::Time::now() - t1).toSec();
+  comb_time += rclcpp::Clock().now().seconds() - t1;
 
   // // Join thread and retrive cost/gradient
   // for (int i = 0; i < cost_thread.size(); ++i)

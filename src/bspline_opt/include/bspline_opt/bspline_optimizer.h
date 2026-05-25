@@ -4,7 +4,7 @@
 #include <Eigen/Eigen>
 #include <active_perception/traj_visibility.h>
 #include <bspline/non_uniform_bspline.h>
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 
 // Gradient and elasitc band optimization
 
@@ -37,7 +37,7 @@ public:
 
   /* main API */
   void setEnvironment(const shared_ptr<EDTEnvironment>& env);
-  void setParam(ros::NodeHandle& nh);
+  void setParam(const rclcpp::Node::SharedPtr& node);
   void optimize(Eigen::MatrixXd& points, double& dt, const int& cost_function,
       const int& max_num_id, const int& max_time_id);
 
@@ -142,7 +142,7 @@ private:
 public:
   vector<double> vec_cost_;
   vector<double> vec_time_;
-  ros::Time time_start_;
+  rclcpp::Time time_start_;
 
   void getCostCurve(vector<double>& cost, vector<double>& time) {
     cost = vec_cost_;

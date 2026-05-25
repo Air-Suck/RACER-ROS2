@@ -1,18 +1,20 @@
-#include "visualization_msgs/Marker.h"
-#include <sensor_msgs/PointCloud2.h>
-#include <ros/ros.h>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <rclcpp/rclcpp.hpp>
 
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
 
+#include <chrono>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace std;
-ros::Publisher cloud_pub;
+rclcpp::Node::SharedPtr node;
+rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_pub;
 Eigen::Vector3d map_origin_;
-ros::Time last_cloud_time_;
+double last_cloud_time_;
 
 void inflatePoint(const Eigen::Vector3d& pt, int step, vector<Eigen::Vector3d>& pts) {
   const double res = 0.1;
@@ -24,9 +26,9 @@ void inflatePoint(const Eigen::Vector3d& pt, int step, vector<Eigen::Vector3d>& 
       }
 }
 
-void cloudCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
-  auto tn = ros::Time::now();
-  if ((tn - last_cloud_time_).toSec() < 5) {
+void cloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+  const double tn = node->now().seconds();
+  if (tn - last_cloud_time_ < 5) {
     return;
   }
   last_cloud_time_ = tn;
@@ -59,25 +61,29 @@ void cloudCallback(const sensor_msgs::PointCloud2ConstPtr& msg) {
   pts2.is_dense = true;
   pts2.header.frame_id = "world";
 
-  sensor_msgs::PointCloud2 cloud;
+  sensor_msgs::msg::PointCloud2 cloud;
   pcl::toROSMsg(pts2, cloud);
-  cloud_pub.publish(cloud);
+  cloud_pub->publish(cloud);
 }
 
 int main(int argc, char** argv) {
-  ros::init(argc, argv, "process_msg");
-  ros::NodeHandle node;
-  ros::NodeHandle nh("~");
+  rclcpp::init(argc, argv);
+  node = rclcpp::Node::make_shared("process_msg");
 
-  ros::Subscriber cloud_sub = nh.subscribe("/map_generator/global_cloud", 10, cloudCallback);
-  cloud_pub = nh.advertise<sensor_msgs::PointCloud2>("/process_msg/global_cloud", 10);
+  auto cloud_sub = node->create_subscription<sensor_msgs::msg::PointCloud2>(
+      "/map_generator/global_cloud", rclcpp::QoS(10).transient_local().reliable(),
+      cloudCallback);
+  cloud_pub = node->create_publisher<sensor_msgs::msg::PointCloud2>(
+      "/process_msg/global_cloud", rclcpp::QoS(10).transient_local().reliable());
   map_origin_ << -20, -10, -1;
+  last_cloud_time_ = -std::numeric_limits<double>::infinity();
 
-  ros::Duration(1.0).sleep();
+  rclcpp::sleep_for(std::chrono::seconds(1));
 
-  ROS_WARN("[process_msg]: ready.");
+  RCLCPP_WARN(node->get_logger(), "[process_msg]: ready.");
 
-  ros::spin();
+  rclcpp::spin(node);
+  rclcpp::shutdown();
 
   return 0;
 }

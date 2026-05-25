@@ -4,29 +4,30 @@
 #include <plan_env/sdf_map.h>
 #include <plan_env/edt_environment.h>
 #include <plan_env/multi_map_manager.h>
+#include <plan_env/ros2_param.h>
 
 namespace fast_planner {
 
 UniformGrid::UniformGrid(
-    const shared_ptr<EDTEnvironment>& edt, ros::NodeHandle& nh, const int& level) {
+    const shared_ptr<EDTEnvironment>& edt, const rclcpp::Node::SharedPtr& node, const int& level) {
 
   this->edt_ = edt;
 
   // Read min, max, resolution here
-  nh.param("sdf_map/box_min_x", min_[0], 0.0);
-  nh.param("sdf_map/box_min_y", min_[1], 0.0);
-  nh.param("sdf_map/box_min_z", min_[2], 0.0);
-  nh.param("sdf_map/box_max_x", max_[0], 0.0);
-  nh.param("sdf_map/box_max_y", max_[1], 0.0);
-  nh.param("sdf_map/box_max_z", max_[2], 0.0);
-  nh.param("partitioning/min_unknown", min_unknown_, 10000);
-  nh.param("partitioning/min_frontier", min_frontier_, 100);
-  nh.param("partitioning/min_free", min_free_, 3000);
-  nh.param("partitioning/consistent_cost", consistent_cost_, 3.5);
-  nh.param("partitioning/w_unknown", w_unknown_, 3.5);
+  min_[0] = getParam<double>(node, "sdf_map.box_min_x", 0.0);
+  min_[1] = getParam<double>(node, "sdf_map.box_min_y", 0.0);
+  min_[2] = getParam<double>(node, "sdf_map.box_min_z", 0.0);
+  max_[0] = getParam<double>(node, "sdf_map.box_max_x", 0.0);
+  max_[1] = getParam<double>(node, "sdf_map.box_max_y", 0.0);
+  max_[2] = getParam<double>(node, "sdf_map.box_max_z", 0.0);
+  min_unknown_ = getParam<int>(node, "partitioning.min_unknown", 10000);
+  min_frontier_ = getParam<int>(node, "partitioning.min_frontier", 100);
+  min_free_ = getParam<int>(node, "partitioning.min_free", 3000);
+  consistent_cost_ = getParam<double>(node, "partitioning.consistent_cost", 3.5);
+  w_unknown_ = getParam<double>(node, "partitioning.w_unknown", 3.5);
 
   double grid_size;
-  nh.param("partitioning/grid_size", grid_size, 5.0);
+  grid_size = getParam<double>(node, "partitioning.grid_size", 5.0);
 
   auto size = max_ - min_;
 
@@ -200,7 +201,7 @@ void UniformGrid::updateGridData(const int& drone_id, vector<int>& grid_ids, vec
     if (!overlap_with_fov) continue;
     if (!grid.is_prev_relevant_ && grid.is_cur_relevant_ && level_ > 1) {
       rediscovered_ids.push_back(i);
-      ROS_WARN("Grid %d is rediscovered", i);
+      RCLCPP_WARN(rclcpp::get_logger("active_perception"), "Grid %d is rediscovered", i);
     }
   }
 
@@ -229,7 +230,7 @@ void UniformGrid::updateGridData(const int& drone_id, vector<int>& grid_ids, vec
     if (drone_id == 1 && level_ == 1) grid_ids = relevant_id_;
     // else
     //   grid_ids = {};
-    ROS_WARN("Init grid allocation.");
+    RCLCPP_WARN(rclcpp::get_logger("active_perception"), "Init grid allocation.");
     initialized_ = true;
   } else {
     for (auto it = grid_ids.begin(); it != grid_ids.end();) {

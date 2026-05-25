@@ -1,10 +1,12 @@
 #include <active_perception/heading_planner.h>
+#include <plan_env/ros2_param.h>
 #include <plan_env/sdf_map.h>
 #include <plan_env/raycast.h>
 
+#include <cassert>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include <visualization_msgs/Marker.h>
+#include <visualization_msgs/msg/marker.hpp>
 
 #include <iostream>
 #include <future>
@@ -95,22 +97,24 @@ void Graph::dijkstraSearch(const int& start, const int& goal, vector<YawVertex::
     }
   }
 
-  ROS_ERROR("Dijkstra can't find path!");
-  ROS_ASSERT(false);
+  RCLCPP_ERROR(rclcpp::get_logger("active_perception"), "Dijkstra can't find path!");
+  assert(false);
 }
 
-HeadingPlanner::HeadingPlanner(ros::NodeHandle& nh) {
-  frontier_pub_ = nh.advertise<sensor_msgs::PointCloud2>("/heading_planner/frontier", 20);
-  visib_pub_ = nh.advertise<sensor_msgs::PointCloud2>("/heading_planner/visib", 20);
-  box_pub_ = nh.advertise<visualization_msgs::Marker>("/heading_planner/box", 20);
+HeadingPlanner::HeadingPlanner(const rclcpp::Node::SharedPtr& node) : node_(node) {
+  frontier_pub_ =
+      node_->create_publisher<sensor_msgs::msg::PointCloud2>("/heading_planner/frontier", 20);
+  visib_pub_ =
+      node_->create_publisher<sensor_msgs::msg::PointCloud2>("/heading_planner/visib", 20);
+  box_pub_ = node_->create_publisher<visualization_msgs::msg::Marker>("/heading_planner/box", 20);
 
-  nh.param("heading_planner/yaw_diff", yaw_diff_, -1.0);
-  nh.param("heading_planner/lambda1", lambda1_, -1.0);
-  nh.param("heading_planner/lambda2", lambda2_, -1.0);
-  nh.param("heading_planner/half_vert_num", half_vert_num_, -1);
-  nh.param("heading_planner/max_yaw_rate", max_yaw_rate_, -1.0);
-  nh.param("heading_planner/w", w_, -1.0);
-  nh.param("heading_planner/weight_type", weight_type_, -1);
+  yaw_diff_ = getParam<double>(node_, "heading_planner.yaw_diff", -1.0);
+  lambda1_ = getParam<double>(node_, "heading_planner.lambda1", -1.0);
+  lambda2_ = getParam<double>(node_, "heading_planner.lambda2", -1.0);
+  half_vert_num_ = getParam<int>(node_, "heading_planner.half_vert_num", -1);
+  max_yaw_rate_ = getParam<double>(node_, "heading_planner.max_yaw_rate", -1.0);
+  w_ = getParam<double>(node_, "heading_planner.w", -1.0);
+  weight_type_ = getParam<int>(node_, "heading_planner.weight_type", -1);
   std::cout << "yaw diff: " << yaw_diff_ << std::endl;
   std::cout << "max yaw diff: " << max_yaw_rate_ << std::endl;
   std::cout << "vert num: " << half_vert_num_ << std::endl;
@@ -177,7 +181,7 @@ void HeadingPlanner::searchPathOfYaw(const vector<Eigen::Vector3d>& pts, const v
 
   for (int i = 0; i < yaws.size(); ++i) {
     // add one layer of vertice representing discretized yaws at one waypoint
-    auto t1 = ros::Time::now();
+    const double t1 = rclcpp::Clock().now().seconds(); (void)t1;
     bool start_end = (i == 0 || i == yaws.size() - 1);
     if (start_end) {  // start and end vertice
       YawVertex::Ptr vert(new YawVertex(yaws[i], 0, gid++));
@@ -220,7 +224,7 @@ void HeadingPlanner::searchPathOfYaw(const vector<Eigen::Vector3d>& pts, const v
     last_layer.clear();
     last_layer.swap(layer);
   }
-  auto t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds(); (void)t1;
   vector<YawVertex::Ptr> vert_path;
   yaw_graph.dijkstraSearch(0, gid - 1, vert_path);
 
@@ -235,7 +239,7 @@ void HeadingPlanner::searchPathOfYaw(const vector<Eigen::Vector3d>& pts, const v
 double HeadingPlanner::calcInformationGain(const Eigen::Vector3d& pt, const double& yaw,
     const Eigen::MatrixXd& ctrl_pts, const int& task_id) {
   // compute camera transform
-  auto t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds(); (void)t1;
   Eigen::Matrix3d R_wb;
   R_wb << cos(yaw), -sin(yaw), 0.0, sin(yaw), cos(yaw), 0.0, 0.0, 0.0, 1.0;
 
@@ -308,7 +312,7 @@ double HeadingPlanner::calcInformationGain(const Eigen::Vector3d& pt, const doub
       }
   // double dist = (cur_pos - pos).norm();
   // gain = gain * exp(-lambda_ * dist);
-  // sensor_msgs::PointCloud2 msg;
+  // sensor_msgs::msg::PointCloud2 msg;
   // pcl::toROSMsg(gain_pts, msg);
   // msg.header.frame_id = "world";
   // visib_pub_.publish(msg);
@@ -322,7 +326,7 @@ double HeadingPlanner::calcInformationGain(const Eigen::Vector3d& pt, const doub
 double HeadingPlanner::calcInfoGain(
     const Eigen::Vector3d& pt, const double& yaw, const int& task_id) {
   // compute camera transform
-  auto t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds(); (void)t1;
   Eigen::Matrix3d R_wb;
   R_wb << cos(yaw), -sin(yaw), 0.0, sin(yaw), cos(yaw), 0.0, 0.0, 0.0, 1.0;
 
@@ -378,7 +382,7 @@ double HeadingPlanner::calcInfoGain(
   }
   // double dist = (cur_pos - pos).norm();
   // gain = gain * exp(-lambda_ * dist);
-  // sensor_msgs::PointCloud2 msg;
+  // sensor_msgs::msg::PointCloud2 msg;
   // pcl::toROSMsg(gain_pts, msg);
   // msg.header.frame_id = "world";
   // visib_pub_.publish(msg);
@@ -416,11 +420,11 @@ void HeadingPlanner::calcFovAABB(const Eigen::Matrix3d& R_wc, const Eigen::Vecto
 }
 
 void HeadingPlanner::visualizeBox(const Eigen::Vector3d& lb, const Eigen::Vector3d& ub) {
-  visualization_msgs::Marker mk;
+  visualization_msgs::msg::Marker mk;
   mk.header.frame_id = "world";
-  mk.header.stamp = ros::Time::now();
-  mk.type = visualization_msgs::Marker::CUBE;
-  mk.action = visualization_msgs::Marker::ADD;
+  mk.header.stamp = node_->now();
+  mk.type = visualization_msgs::msg::Marker::CUBE;
+  mk.action = visualization_msgs::msg::Marker::ADD;
   mk.id = 0;
 
   Eigen::Vector3d pos = 0.5 * (lb + ub);
@@ -444,7 +448,7 @@ void HeadingPlanner::visualizeBox(const Eigen::Vector3d& lb, const Eigen::Vector
   mk.pose.orientation.y = 0.0;
   mk.pose.orientation.z = 0.0;
 
-  box_pub_.publish(mk);
+  box_pub_->publish(mk);
 }
 
 void HeadingPlanner::distToPathAndCurPos(const Eigen::Vector3d& check_pt,
@@ -511,7 +515,7 @@ void HeadingPlanner::setFrontier(const vector<vector<Eigen::Vector3d>>& frontier
 
 void HeadingPlanner::calcVisibFrontier(
     const Eigen::Vector3d& pt, const double& yaw, unordered_map<int, int>& visib_idx) {
-  auto t1 = ros::Time::now();
+  const double t1 = rclcpp::Clock().now().seconds(); (void)t1;
 
   // search relevant frontier points
   pcl::PointXYZ search_pt(pt[0], pt[1], pt[2]);
@@ -549,7 +553,7 @@ void HeadingPlanner::calcVisibFrontier(
   // visib_pts.header.frame_id = "world";
 
   // // visualize to debug
-  // sensor_msgs::PointCloud2 msg;
+  // sensor_msgs::msg::PointCloud2 msg;
   // pcl::toROSMsg(visib_pts, msg);
   // visib_pub_.publish(msg);
 
@@ -576,7 +580,7 @@ void HeadingPlanner::showVisibFrontier(const vector<YawVertex::Ptr>& path) {
   // extract.setIndices(indices);
   // extract.filter(output1);
 
-  // sensor_msgs::PointCloud2 msg;
+  // sensor_msgs::msg::PointCloud2 msg;
   // pcl::toROSMsg(output1, msg);
   // visib_pub_.publish(msg);
 
@@ -585,9 +589,9 @@ void HeadingPlanner::showVisibFrontier(const vector<YawVertex::Ptr>& path) {
   // pcl::toROSMsg(output2, msg);
   // frontier_pub_.publish(msg);
 
-  sensor_msgs::PointCloud2 msg;
+  sensor_msgs::msg::PointCloud2 msg;
   pcl::toROSMsg(*frontier_, msg);
-  frontier_pub_.publish(msg);
+  frontier_pub_->publish(msg);
 }
 
 void HeadingPlanner::axisAlignedBoundingBox(

@@ -1,5 +1,6 @@
 #include <path_searching/astar.h>
 #include <sstream>
+#include <plan_env/ros2_param.h>
 
 using namespace std;
 using namespace Eigen;
@@ -124,12 +125,12 @@ int Astar::search(Eigen::Vector3d start_pt, Eigen::Vector3d end_pt, bool optimis
   return NO_PATH;
 }
 
-void Astar::setParam(ros::NodeHandle& nh) {
-  nh.param("astar/resolution_astar", resolution_, -1.0);
-  nh.param("astar/time_resolution", time_resolution_, -1.0);
-  nh.param("astar/lambda_heu", lambda_heu_, -1.0);
-  nh.param("astar/margin", margin_, -1.0);
-  nh.param("astar/allocate_num", allocate_num_, -1);
+void Astar::setParam(const rclcpp::Node::SharedPtr& node) {
+  resolution_ = getParam<double>(node, "astar.resolution_astar", -1.0);
+  time_resolution_ = getParam<double>(node, "astar.time_resolution", -1.0);
+  lambda_heu_ = getParam<double>(node, "astar.lambda_heu", -1.0);
+  margin_ = getParam<double>(node, "astar.margin", -1.0);
+  allocate_num_ = getParam<int>(node, "astar.allocate_num", -1);
   tie_breaker_ = 1.0 + 1.0 / 10000;
   cout << "margin:" << margin_ << endl;
 }

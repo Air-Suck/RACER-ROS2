@@ -1,5 +1,6 @@
 #include <path_searching/kinodynamic_astar.h>
 #include <sstream>
+#include <plan_env/ros2_param.h>
 #include <plan_env/sdf_map.h>
 
 using namespace std;
@@ -67,7 +68,8 @@ int KinodynamicAstar::search(Eigen::Vector3d start_pt, Eigen::Vector3d start_v,
         // Check whether shot traj exist
         estimateHeuristic(cur_node->state, end_state, time_to_goal);
         computeShotTraj(cur_node->state, end_state, time_to_goal);
-        if (init_search) ROS_ERROR("Shot in first search loop!");
+        if (init_search)
+          RCLCPP_ERROR(rclcpp::get_logger("path_searching"), "Shot in first search loop!");
       }
     }
     if (reach_horizon) {
@@ -262,23 +264,23 @@ int KinodynamicAstar::search(Eigen::Vector3d start_pt, Eigen::Vector3d start_v,
   return NO_PATH;
 }
 
-void KinodynamicAstar::setParam(ros::NodeHandle& nh) {
-  nh.param("search/max_tau", max_tau_, -1.0);
-  nh.param("search/init_max_tau", init_max_tau_, -1.0);
-  nh.param("search/max_vel", max_vel_, -1.0);
-  nh.param("search/max_acc", max_acc_, -1.0);
-  nh.param("search/w_time", w_time_, -1.0);
-  nh.param("search/horizon", horizon_, -1.0);
-  nh.param("search/resolution_astar", resolution_, -1.0);
-  nh.param("search/time_resolution", time_resolution_, -1.0);
-  nh.param("search/lambda_heu", lambda_heu_, -1.0);
-  nh.param("search/allocate_num", allocate_num_, -1);
-  nh.param("search/check_num", check_num_, -1);
-  nh.param("search/optimistic", optimistic_, true);
+void KinodynamicAstar::setParam(const rclcpp::Node::SharedPtr& node) {
+  max_tau_ = getParam<double>(node, "search.max_tau", -1.0);
+  init_max_tau_ = getParam<double>(node, "search.init_max_tau", -1.0);
+  max_vel_ = getParam<double>(node, "search.max_vel", -1.0);
+  max_acc_ = getParam<double>(node, "search.max_acc", -1.0);
+  w_time_ = getParam<double>(node, "search.w_time", -1.0);
+  horizon_ = getParam<double>(node, "search.horizon", -1.0);
+  resolution_ = getParam<double>(node, "search.resolution_astar", -1.0);
+  time_resolution_ = getParam<double>(node, "search.time_resolution", -1.0);
+  lambda_heu_ = getParam<double>(node, "search.lambda_heu", -1.0);
+  allocate_num_ = getParam<int>(node, "search.allocate_num", -1);
+  check_num_ = getParam<int>(node, "search.check_num", -1);
+  optimistic_ = getParam<bool>(node, "search.optimistic", true);
   tie_breaker_ = 1.0 + 1.0 / 10000;
 
   double vel_margin;
-  nh.param("search/vel_margin", vel_margin, 0.0);
+  vel_margin = getParam<double>(node, "search.vel_margin", 0.0);
   max_vel_ += vel_margin;
 }
 

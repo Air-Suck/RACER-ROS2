@@ -4,22 +4,23 @@
 #include <path_searching/astar2.h>
 #include <plan_env/sdf_map.h>
 #include <plan_env/edt_environment.h>
+#include <plan_env/ros2_param.h>
 
 namespace fast_planner {
 
-HGrid::HGrid(const shared_ptr<EDTEnvironment>& edt, ros::NodeHandle& nh) {
+HGrid::HGrid(const shared_ptr<EDTEnvironment>& edt, const rclcpp::Node::SharedPtr& node) {
 
   this->edt_ = edt;
-  nh.param("partitioning/consistent_cost", consistent_cost_, 3.5);
-  nh.param("partitioning/consistent_cost2", consistent_cost2_, 3.5);
-  nh.param("partitioning/use_swarm_tf", use_swarm_tf_, false);
-  nh.param("partitioning/w_first", w_first_, 1.0);
+  consistent_cost_ = getParam<double>(node, "partitioning.consistent_cost", 3.5);
+  consistent_cost2_ = getParam<double>(node, "partitioning.consistent_cost2", 3.5);
+  use_swarm_tf_ = getParam<bool>(node, "partitioning.use_swarm_tf", false);
+  w_first_ = getParam<double>(node, "partitioning.w_first", 1.0);
 
   path_finder_.reset(new Astar);
-  path_finder_->init(nh, edt);
+  path_finder_->init(node, edt);
 
-  grid1_.reset(new UniformGrid(edt, nh, 1));
-  grid2_.reset(new UniformGrid(edt, nh, 2));
+  grid1_.reset(new UniformGrid(edt, node, 1));
+  grid2_.reset(new UniformGrid(edt, node, 2));
 
   // Swarm tf
   grid1_->use_swarm_tf_ = grid2_->use_swarm_tf_ = use_swarm_tf_;

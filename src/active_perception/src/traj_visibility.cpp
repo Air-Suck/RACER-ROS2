@@ -1,4 +1,5 @@
 #include <active_perception/traj_visibility.h>
+#include <plan_env/ros2_param.h>
 #include <plan_env/raycast.h>
 #include <plan_env/sdf_map.h>
 
@@ -6,15 +7,15 @@ namespace fast_planner {
 VisibilityUtil::VisibilityUtil() {
 }
 
-VisibilityUtil::VisibilityUtil(const ros::NodeHandle& nh) {
+VisibilityUtil::VisibilityUtil(const rclcpp::Node::SharedPtr& node) {
   // set parameters
-  nh.param("visibility/visib_min", min_visib_, -1.0);
-  nh.param("visibility/max_safe_dist", max_safe_dist_, -1.0);
-  nh.param("visibility/safe_margin", safe_margin_, -1.0);
-  nh.param("visibility/max_acc", max_acc_, -1.0);
-  nh.param("visibility/r0", r0_, -1.0);
-  nh.param("optimization/wnl", wnl_, -1.0);
-  nh.param("visibility/forward", forward_, -1.0);
+  min_visib_ = getParam<double>(node, "visibility.visib_min", -1.0);
+  max_safe_dist_ = getParam<double>(node, "visibility.max_safe_dist", -1.0);
+  safe_margin_ = getParam<double>(node, "visibility.safe_margin", -1.0);
+  max_acc_ = getParam<double>(node, "visibility.max_acc", -1.0);
+  r0_ = getParam<double>(node, "visibility.r0", -1.0);
+  wnl_ = getParam<double>(node, "optimization.wnl", -1.0);
+  forward_ = getParam<double>(node, "visibility.forward", -1.0);
   caster_.reset(new RayCaster);
 }
 
@@ -347,7 +348,7 @@ vector<Eigen::Vector3d> VisibilityUtil::precomputeForVisibility(
     } else if (state == 0) {
       block_pts[i](2) = -10086;
     } else {
-      ROS_ERROR("WHAT?");
+      RCLCPP_ERROR(rclcpp::get_logger("active_perception"), "WHAT?");
     }
 
     // // method 2:

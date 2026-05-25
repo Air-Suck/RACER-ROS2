@@ -1,9 +1,13 @@
 #include <plan_env/sdf_map.h>
 #include <plan_env/multi_map_manager.h>
+#include <plan_env/ros2_param.h>
 
-#include <visualization_msgs/Marker.h>
+#include <geometry_msgs/msg/point.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 
+#include <chrono>
 #include <fstream>
+#include <functional>
 
 namespace fast_planner {
 
@@ -18,23 +22,29 @@ void MultiMapManager::setMap(SDFMap* map) {
 }
 
 void MultiMapManager::init() {
-  node_.param("exploration/drone_id", drone_id_, 1);
-  node_.param("exploration/vis_drone_id", vis_drone_id_, -1);
-  node_.param("exploration/drone_num", map_num_, 2);
-  node_.param("multi_map_manager/chunk_size", chunk_size_, 200);
+  drone_id_ = getParam<int>(node_, "exploration.drone_id", 1);
+  vis_drone_id_ = getParam<int>(node_, "exploration.vis_drone_id", -1);
+  map_num_ = getParam<int>(node_, "exploration.drone_num", 2);
+  chunk_size_ = getParam<int>(node_, "multi_map_manager.chunk_size", 200);
 
-  stamp_timer_ = node_.createTimer(ros::Duration(0.1), &MultiMapManager::stampTimerCallback, this);
-  chunk_timer_ = node_.createTimer(ros::Duration(0.1), &MultiMapManager::chunkTimerCallback, this);
+  stamp_timer_ = node_->create_wall_timer(
+      std::chrono::milliseconds(100), std::bind(&MultiMapManager::stampTimerCallback, this));
+  chunk_timer_ = node_->create_wall_timer(
+      std::chrono::milliseconds(100), std::bind(&MultiMapManager::chunkTimerCallback, this));
 
-  stamp_pub_ = node_.advertise<plan_env::ChunkStamps>("/multi_map_manager/chunk_stamps_send", 10);
-  chunk_pub_ = node_.advertise<plan_env::ChunkData>("/multi_map_manager/chunk_data_send", 5000);
-  marker_pub_ = node_.advertise<visualization_msgs::Marker>(
+  stamp_pub_ = node_->create_publisher<plan_env::msg::ChunkStamps>(
+      "/multi_map_manager/chunk_stamps_send", 10);
+  chunk_pub_ =
+      node_->create_publisher<plan_env::msg::ChunkData>("/multi_map_manager/chunk_data_send", 5000);
+  marker_pub_ = node_->create_publisher<visualization_msgs::msg::Marker>(
       "/multi_map_manager/marker_" + std::to_string(drone_id_), 10);
 
-  stamp_sub_ = node_.subscribe(
-      "/multi_map_manager/chunk_stamps_recv", 10, &MultiMapManager::stampMsgCallback, this);
-  chunk_sub_ = node_.subscribe("/multi_map_manager/chunk_data_recv", 5000,
-      &MultiMapManager::chunkCallback, this, ros::TransportHints().tcpNoDelay());
+  stamp_sub_ = node_->create_subscription<plan_env::msg::ChunkStamps>(
+      "/multi_map_manager/chunk_stamps_recv", 10,
+      std::bind(&MultiMapManager::stampMsgCallback, this, std::placeholders::_1));
+  chunk_sub_ = node_->create_subscription<plan_env::msg::ChunkData>(
+      "/multi_map_manager/chunk_data_recv", 5000,
+      std::bind(&MultiMapManager::chunkCallback, this, std::placeholders::_1));
 
   multi_map_chunks_.resize(map_num_);
   for (auto& data : multi_map_chunks_) {
@@ -125,18 +135,18 @@ void MultiMapManager::updateMapChunk(const vector<uint32_t>& adrs) {
   }
 }
 
-void MultiMapManager::stampTimerCallback(const ros::TimerEvent& e) {
+void MultiMapManager::stampTimerCallback() {
   // Send stamp of chunks to other drones
-  plan_env::ChunkStamps msg;
+  plan_env::msg::ChunkStamps msg;
   msg.from_drone_id = drone_id_;
-  msg.time = ros::Time::now().toSec();
+  msg.time = node_->now().seconds();
 
   for (auto chunks : multi_map_chunks_) {
-    plan_env::IdxList idx_list;
+    plan_env::msg::IdxList idx_list;
     idx_list.ids = chunks.idx_list_;
     msg.idx_lists.push_back(idx_list);
   }
-  stamp_pub_.publish(msg);
+  stamp_pub_->publish(msg);
 
   return;
 
@@ -144,11 +154,11 @@ void MultiMapManager::stampTimerCallback(const ros::TimerEvent& e) {
   static int pub_num = 0;
   static int pub_id = 0;
 
-  visualization_msgs::Marker mk;
+  visualization_msgs::msg::Marker mk;
   mk.header.frame_id = "world";
   mk.ns = "own";
-  mk.header.stamp = ros::Time::now();
-  mk.type = visualization_msgs::Marker::CUBE_LIST;
+  mk.header.stamp = node_->now();
+  mk.type = visualization_msgs::msg::Marker::CUBE_LIST;
   mk.pose.orientation.w = 1.0;
   mk.color.r = 1;
   mk.color.g = 0;
@@ -171,7 +181,7 @@ void MultiMapManager::stampTimerCallback(const ros::TimerEvent& e) {
         adrToIndex(adr, idx);
         map_->indexToPos(idx, pos);
         if (map_->getOccupancy(idx) == SDFMap::OCCUPIED) {
-          geometry_msgs::Point pt;
+          geometry_msgs::msg::Point pt;
           pt.x = pos[0];
           pt.y = pos[1];
           pt.z = pos[2];
@@ -182,12 +192,12 @@ void MultiMapManager::stampTimerCallback(const ros::TimerEvent& e) {
     if (!mk.points.empty()) {
       pub_num = data.chunks_.size();
       mk.id = pub_id++;
-      marker_pub_.publish(mk);
+      marker_pub_->publish(mk);
     }
   }
 }
 
-void MultiMapManager::stampMsgCallback(const plan_env::ChunkStampsConstPtr& msg) {
+void MultiMapManager::stampMsgCallback(const plan_env::msg::ChunkStamps::ConstSharedPtr msg) {
   if (msg->from_drone_id == drone_id_) return;
   if (drone_id_ == map_num_) return;  // Ground node does not send chunk
 
@@ -258,7 +268,7 @@ void MultiMapManager::sendChunks(
 
   for (int i = 0; i < idx_list.size(); i += 2) {
     for (int j = idx_list[i]; j <= idx_list[i + 1]; ++j) {
-      plan_env::ChunkData msg;
+      plan_env::msg::ChunkData msg;
       msg.from_drone_id = drone_id_;
       msg.to_drone_id = to_drone_id;
       msg.chunk_drone_id = chunk_drone_id;
@@ -269,14 +279,14 @@ void MultiMapManager::sendChunks(
         getOccOfChunk(data.chunks_[j - 1].voxel_adrs_, data.chunks_[j - 1].voxel_occ_);
         data.chunks_[j - 1].need_query_ = false;
       }
-      msg.voxel_occ_ = data.chunks_[j - 1].voxel_occ_;
+      msg.voxel_occ = data.chunks_[j - 1].voxel_occ_;
 
       // // Swarm communication
       // msg.pos_x = drone_pos_[0];
       // msg.pos_y = drone_pos_[1];
       // msg.pos_z = drone_pos_[2];
 
-      chunk_pub_.publish(msg);
+      chunk_pub_->publish(msg);
       // std::cout << "Drone " << drone_id_ << " send chunk " << msg.idx << " of drone "
       //           << int(msg.chunk_drone_id) << " to drone " << int(msg.to_drone_id) << std::endl;
     }
@@ -293,7 +303,7 @@ void MultiMapManager::getOccOfChunk(const vector<uint32_t>& adrs, vector<uint8_t
   }
 }
 
-void MultiMapManager::chunkCallback(const plan_env::ChunkDataConstPtr& msg) {
+void MultiMapManager::chunkCallback(const plan_env::msg::ChunkData::ConstSharedPtr msg) {
   // Receive chunks from other drones, store them in chunk buffer
   if (msg->from_drone_id == drone_id_) return;
   // if(msg->to_drone_id != drone_id_) return;
@@ -311,7 +321,7 @@ void MultiMapManager::chunkCallback(const plan_env::ChunkDataConstPtr& msg) {
   return;
 }
 
-void MultiMapManager::chunkTimerCallback(const ros::TimerEvent& e) {
+void MultiMapManager::chunkTimerCallback() {
 
   // Not process chunk until swarm basecoor transform is available
   Eigen::Vector4d tmp;
@@ -329,7 +339,7 @@ void MultiMapManager::chunkTimerCallback(const ros::TimerEvent& e) {
 
     // Compute the idx list of buffered chunks
     sort(buffer.begin(), buffer.end(),
-        [](const plan_env::ChunkData& chunk1, const plan_env::ChunkData& chunk2) {
+        [](const plan_env::msg::ChunkData& chunk1, const plan_env::msg::ChunkData& chunk2) {
           return chunk1.idx < chunk2.idx;
         });
     vector<int> idx_list = { int(buffer.front().idx) };
@@ -369,7 +379,7 @@ void MultiMapManager::chunkTimerCallback(const ros::TimerEvent& e) {
       auto& chunk = chunks_data.chunks_[msg.idx - 1];
       if (chunk.empty_) {  // Only insert a chunk once
         chunk.voxel_adrs_ = msg.voxel_adrs;
-        chunk.voxel_occ_ = msg.voxel_occ_;
+        chunk.voxel_occ_ = msg.voxel_occ;
         insertChunkToMap(chunk, msg.chunk_drone_id);
         chunk.empty_ = false;
       }

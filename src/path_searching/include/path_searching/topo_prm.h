@@ -3,6 +3,8 @@
 
 #include <plan_env/edt_environment.h>
 
+#include <rclcpp/rclcpp.hpp>
+
 #include <random>
 
 class RayCaster;
@@ -165,7 +167,7 @@ public:
   TopologyPRM(/* args */);
   ~TopologyPRM();
 
-  void init(ros::NodeHandle& nh);
+  void init(const rclcpp::Node::SharedPtr& node);
 
   void setEnvironment(const EDTEnvironment::Ptr& env);
 

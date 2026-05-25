@@ -1,14 +1,15 @@
 #include <active_perception/perception_utils.h>
+#include <plan_env/ros2_param.h>
 
 #include <pcl/filters/voxel_grid.h>
 
 namespace fast_planner {
-PerceptionUtils::PerceptionUtils(ros::NodeHandle& nh) {
-  nh.param("perception_utils/top_angle", top_angle_, -1.0);
-  nh.param("perception_utils/left_angle", left_angle_, -1.0);
-  nh.param("perception_utils/right_angle", right_angle_, -1.0);
-  nh.param("perception_utils/max_dist", max_dist_, -1.0);
-  nh.param("perception_utils/vis_dist", vis_dist_, -1.0);
+PerceptionUtils::PerceptionUtils(const rclcpp::Node::SharedPtr& node) {
+  top_angle_ = getParam<double>(node, "perception_utils.top_angle", -1.0);
+  left_angle_ = getParam<double>(node, "perception_utils.left_angle", -1.0);
+  right_angle_ = getParam<double>(node, "perception_utils.right_angle", -1.0);
+  max_dist_ = getParam<double>(node, "perception_utils.max_dist", -1.0);
+  vis_dist_ = getParam<double>(node, "perception_utils.vis_dist", -1.0);
 
   n_top_ << 0.0, sin(M_PI_2 - top_angle_), cos(M_PI_2 - top_angle_);
   n_bottom_ << 0.0, -sin(M_PI_2 - top_angle_), cos(M_PI_2 - top_angle_);

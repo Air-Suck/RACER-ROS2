@@ -2,6 +2,7 @@
 #define _TRAJ_VISIBILITY_H_
 
 #include <plan_env/edt_environment.h>
+#include <rclcpp/rclcpp.hpp>
 #include <unordered_map>
 #include <utility>
 #include <bspline/non_uniform_bspline.h>
@@ -37,7 +38,7 @@ private:
 
 public:
   VisibilityUtil();
-  VisibilityUtil(const ros::NodeHandle& nh);
+  VisibilityUtil(const rclcpp::Node::SharedPtr& node);
   ~VisibilityUtil();
   void setEDTEnvironment(const EDTEnvironment::Ptr& edt);
 

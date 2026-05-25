@@ -2,10 +2,11 @@
 #define _MULTI_MAP_MANAGER_H
 
 #include <pcl_conversions/pcl_conversions.h>
-#include <ros/ros.h>
+#include <rclcpp/rclcpp.hpp>
 
-#include <plan_env/ChunkStamps.h>
-#include <plan_env/ChunkData.h>
+#include <plan_env/msg/chunk_stamps.hpp>
+#include <plan_env/msg/chunk_data.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 
 #include <memory>
 #include <random>
@@ -61,10 +62,10 @@ private:
   void insertChunkToMap(const MapChunk& chunk, const int& chunk_drone_id);
   void adrToIndex(const uint32_t& adr, Eigen::Vector3i& idx);
 
-  void stampTimerCallback(const ros::TimerEvent& e);
-  void chunkTimerCallback(const ros::TimerEvent& e);
-  void stampMsgCallback(const plan_env::ChunkStampsConstPtr& msg);
-  void chunkCallback(const plan_env::ChunkDataConstPtr& msg);
+  void stampTimerCallback();
+  void chunkTimerCallback();
+  void stampMsgCallback(const plan_env::msg::ChunkStamps::ConstSharedPtr msg);
+  void chunkCallback(const plan_env::msg::ChunkData::ConstSharedPtr msg);
 
   // Operations on the chunk idx list
   void findMissedChunkIds(
@@ -80,18 +81,22 @@ private:
   int chunk_size_;
 
   SDFMap* map_;
-  ros::NodeHandle node_;
-  ros::Publisher stamp_pub_, chunk_pub_, marker_pub_;
-  ros::Subscriber stamp_sub_, chunk_sub_;
-  ros::Timer stamp_timer_, chunk_timer_;
+  rclcpp::Node::SharedPtr node_;
+  rclcpp::Publisher<plan_env::msg::ChunkStamps>::SharedPtr stamp_pub_;
+  rclcpp::Publisher<plan_env::msg::ChunkData>::SharedPtr chunk_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+  rclcpp::Subscription<plan_env::msg::ChunkStamps>::SharedPtr stamp_sub_;
+  rclcpp::Subscription<plan_env::msg::ChunkData>::SharedPtr chunk_sub_;
+  rclcpp::TimerBase::SharedPtr stamp_timer_;
+  rclcpp::TimerBase::SharedPtr chunk_timer_;
 
   vector<ChunksData> multi_map_chunks_;               // Main map data
   vector<uint32_t> adr_buffer_;                       // Buffer for chunks of this map
-  vector<vector<plan_env::ChunkData>> chunk_buffer_;  // Buffer for chunks of external map
+  vector<vector<plan_env::msg::ChunkData>> chunk_buffer_;  // Buffer for chunks of external map
   vector<unordered_map<int, char>> buffer_map_;  // Hash map to avoid repeated insertion of chunk
                                                  // msg
   vector<double> last_chunk_stamp_time_;
-  // vector<plan_env::ChunkData> chunk_buffer_;
+  // vector<plan_env::msg::ChunkData> chunk_buffer_;
 
   // Bounding box of map chunks of swarm
   vector<ChunksBox> chunk_boxes_;

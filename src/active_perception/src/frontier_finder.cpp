@@ -1,4 +1,5 @@
 #include <active_perception/frontier_finder.h>
+#include <plan_env/ros2_param.h>
 #include <plan_env/sdf_map.h>
 #include <plan_env/raycast.h>
 // #include <path_searching/astar2.h>
@@ -21,24 +22,27 @@
 #include <Eigen/Eigenvalues>
 
 namespace fast_planner {
-FrontierFinder::FrontierFinder(const EDTEnvironment::Ptr& edt, ros::NodeHandle& nh) {
+FrontierFinder::FrontierFinder(
+    const EDTEnvironment::Ptr& edt, const rclcpp::Node::SharedPtr& node) {
   this->edt_env_ = edt;
   int voxel_num = edt->sdf_map_->getVoxelNum();
   frontier_flag_ = vector<char>(voxel_num, 0);
   fill(frontier_flag_.begin(), frontier_flag_.end(), 0);
 
-  nh.param("frontier/cluster_min", cluster_min_, -1);
-  nh.param("frontier/cluster_size_xy", cluster_size_xy_, -1.0);
-  nh.param("frontier/cluster_size_z", cluster_size_z_, -1.0);
-  nh.param("frontier/min_candidate_dist", min_candidate_dist_, -1.0);
-  nh.param("frontier/min_candidate_clearance", min_candidate_clearance_, -1.0);
-  nh.param("frontier/candidate_dphi", candidate_dphi_, -1.0);
-  nh.param("frontier/candidate_rmax", candidate_rmax_, -1.0);
-  nh.param("frontier/candidate_rmin", candidate_rmin_, -1.0);
-  nh.param("frontier/candidate_rnum", candidate_rnum_, -1);
-  nh.param("frontier/down_sample", down_sample_, -1);
-  nh.param("frontier/min_visib_num", min_visib_num_, -1);
-  nh.param("frontier/min_view_finish_fraction", min_view_finish_fraction_, -1.0);
+  cluster_min_ = getParam<int>(node, "frontier.cluster_min", -1);
+  cluster_size_xy_ = getParam<double>(node, "frontier.cluster_size_xy", -1.0);
+  cluster_size_z_ = getParam<double>(node, "frontier.cluster_size_z", -1.0);
+  min_candidate_dist_ = getParam<double>(node, "frontier.min_candidate_dist", -1.0);
+  min_candidate_clearance_ =
+      getParam<double>(node, "frontier.min_candidate_clearance", -1.0);
+  candidate_dphi_ = getParam<double>(node, "frontier.candidate_dphi", -1.0);
+  candidate_rmax_ = getParam<double>(node, "frontier.candidate_rmax", -1.0);
+  candidate_rmin_ = getParam<double>(node, "frontier.candidate_rmin", -1.0);
+  candidate_rnum_ = getParam<int>(node, "frontier.candidate_rnum", -1);
+  down_sample_ = getParam<int>(node, "frontier.down_sample", -1);
+  min_visib_num_ = getParam<int>(node, "frontier.min_visib_num", -1);
+  min_view_finish_fraction_ =
+      getParam<double>(node, "frontier.min_view_finish_fraction", -1.0);
 
   raycaster_.reset(new RayCaster);
   resolution_ = edt_env_->sdf_map_->getResolution();
@@ -46,14 +50,13 @@ FrontierFinder::FrontierFinder(const EDTEnvironment::Ptr& edt, ros::NodeHandle& 
   edt_env_->sdf_map_->getRegion(origin, size);
   raycaster_->setParams(resolution_, origin);
 
-  percep_utils_.reset(new PerceptionUtils(nh));
+  percep_utils_.reset(new PerceptionUtils(node));
 }
 
 FrontierFinder::~FrontierFinder() {
 }
 
 void FrontierFinder::searchFrontiers() {
-  ros::Time t1 = ros::Time::now();
   tmp_frontiers_.clear();
 
   // Bounding box of updated region
