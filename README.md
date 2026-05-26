@@ -12,6 +12,26 @@ system.
 
 ![RACER ROS 2 pillar demo in RViz2](docs/assets/racer_pillar_rviz_demo.gif)
 
+## 10-Run Demo Benchmark
+
+Latest headless pillar-demo benchmark, generated on 2026-05-26 with:
+
+```bash
+ROS_LOG_DIR=/tmp/racer_ros_logs tools/benchmark_pillar.sh --runs 10 \
+  --timeout-sec 180 --output benchmark_results/pillar_runs_10.csv \
+  --log-dir benchmark_results/logs_10
+```
+
+| Runs completed | Completion modes | Avg exploration time | Avg total path length | Avg wall time | Avg coverage |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 10/10 | 9 `no_grid`, 1 `stable_metrics` | 45.520 s | 147.016 m | 50.782 s | 94.345% |
+
+| Metric | Mean | Median | Min | Max | Stddev |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exploration time (s) | 45.520 | 43.112 | 38.735 | 62.537 | 6.875 |
+| Total path length (m) | 147.016 | 145.374 | 128.024 | 169.468 | 11.281 |
+| Coverage (%) | 94.345 | 94.401 | 93.564 | 95.001 | 0.511 |
+
 All commands below are meant to be run from the repository root. The commands
 use relative paths only.
 
