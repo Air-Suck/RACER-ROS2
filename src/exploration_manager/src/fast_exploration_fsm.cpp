@@ -17,15 +17,35 @@
 // #include <lkh_mtsp_solver/lkh3_interface.h>
 
 #include <fstream>
+#include <sstream>
 
 using Eigen::Vector4d;
 using std::placeholders::_1;
 using namespace std::chrono_literals;
 
 namespace fast_planner {
+
+static std::string gridDiagnosticIds(const std::vector<int>& ids) {
+  std::ostringstream out; out << "[";
+  for (size_t i=0; i<ids.size(); ++i) { if(i) out << ","; out << ids[i]; }
+  out << "]"; return out.str();
+}
+
 void FastExplorationFSM::init(const rclcpp::Node::SharedPtr& node) {
   node_ = node;
-  callback_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  external_execution_ = getParam<bool>(node_, "external_execution.enabled", false);
+  execution_lead_ = getParam<double>(node_, "external_execution.lead", 0.75);
+  minimum_lead_ = getParam<double>(node_, "external_execution.minimum_lead", 0.10);
+  stop_reserve_ = getParam<double>(node_, "external_execution.stop_reserve", 0.35);
+  if (external_execution_ && !(std::isfinite(execution_lead_) && minimum_lead_ > 0 &&
+      stop_reserve_ > 0 && execution_lead_ > minimum_lead_ + stop_reserve_)) {
+    throw std::invalid_argument("external execution lead must cover the submission and stop reserves");
+  }
+  // Share the map callbacks' group for the selected planner. The solver's
+  // response group stays independent to service the synchronous solver wait.
+  callback_group_ = external_execution_ ?
+      node_->get_node_base_interface()->get_default_callback_group() :
+      node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
   fp_.reset(new FSMParam);
   fd_.reset(new FSMData);
@@ -69,12 +89,41 @@ void FastExplorationFSM::init(const rclcpp::Node::SharedPtr& node) {
   trigger_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
       "/move_base_simple/goal", 1, std::bind(&FastExplorationFSM::triggerCallback, this, _1),
       sub_options);
-  odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
-      "/odom_world", 1, std::bind(&FastExplorationFSM::odometryCallback, this, _1), sub_options);
+  if (external_execution_) {
+    odometry_receive_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    auto odom_options = rclcpp::SubscriptionOptions();
+    odom_options.callback_group = odometry_receive_group_;
+    odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+        "/odom_world", 1, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+          odometry_inbox_.receive(msg);
+        }, odom_options);
+  } else {
+    odom_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+        "/odom_world", 1, std::bind(&FastExplorationFSM::odometryCallback, this, _1), sub_options);
+  }
 
   replan_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/replan", 10);
   new_pub_ = node_->create_publisher<std_msgs::msg::Empty>("/planning/new", 10);
   bspline_pub_ = node_->create_publisher<bspline::msg::Bspline>("/planning/bspline", 10);
+  if (external_execution_) {
+    const auto prefix = "/racer_execution/drone_" + std::to_string(getId());
+    execution_plan_pub_ = node_->create_publisher<bspline::msg::Bspline>(prefix + "/plan", 10);
+    execution_stop_pub_ = node_->create_publisher<std_msgs::msg::Empty>(prefix + "/stop", 10);
+    // A continuously ready planning timer can starve a subscription in its
+    // mutually-exclusive group. Receive independently, apply serially in FSM.
+    execution_status_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    auto status_options = rclcpp::SubscriptionOptions();
+    status_options.callback_group = execution_status_group_;
+    execution_status_sub_ = node_->create_subscription<exploration_manager::msg::TrajectoryExecution>(
+        prefix + "/status", 10,
+        [this](exploration_manager::msg::TrajectoryExecution::ConstSharedPtr msg) {
+          const auto received = std::chrono::steady_clock::now();
+          std::lock_guard<std::mutex> lock(execution_status_mutex_);
+          execution_status_queue_.push_back({msg, received});
+          RCLCPP_INFO(node_->get_logger(), "handoff status received: status=%u id=%ld",
+              unsigned(msg->status), static_cast<long>(msg->traj_id));
+        }, status_options);
+  }
 
   // Swarm, timer, pub and sub
   drone_state_timer_ = node_->create_wall_timer(
@@ -117,7 +166,110 @@ int FastExplorationFSM::getId() {
   return expl_manager_->ep_->drone_id_;
 }
 
+void FastExplorationFSM::stopExternalExecution(EXPL_STATE next, const std::string& reason) {
+  expl_manager_->frontier_finder_->diagnosticSnapshot("execution_stop_requested");
+  if (waiting_for_stop_) return;
+  waiting_for_stop_ = true;
+  after_stop_ = next;
+  RCLCPP_WARN(node_->get_logger(), "handoff stop requested: %s", reason.c_str());
+  execution_stop_pub_->publish(std_msgs::msg::Empty());
+}
+
+void FastExplorationFSM::retryExternalPlan(const std::string& reason) {
+  pending_execution_.reset();
+  pending_accepted_ = false;
+  if (active_execution_ && active_execution_->duration_ -
+      (node_->now() - active_execution_->start_time_).seconds() <=
+        2 * minimum_lead_ + stop_reserve_) {
+    stopExternalExecution(PLAN_TRAJ, reason);
+    return;
+  }
+  RCLCPP_WARN(node_->get_logger(), "handoff retry: active=%d reason=%s",
+      active_execution_ ? active_execution_->traj_id_ : 0, reason.c_str());
+  transitState(PLAN_TRAJ, "handoff retry");
+}
+
+bool FastExplorationFSM::drainExecutionStatus() {
+  std::deque<ReceivedExecutionStatus> pending;
+  {
+    std::lock_guard<std::mutex> lock(execution_status_mutex_);
+    pending.swap(execution_status_queue_);
+  }
+  bool stopped = false;
+  for (const auto& item : pending) {
+    const double delay = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - item.received).count();
+    RCLCPP_INFO(node_->get_logger(), "handoff status applied: status=%u id=%ld queue_ms=%.3f",
+        unsigned(item.message->status), static_cast<long>(item.message->traj_id), delay);
+    executionStatus(item.message);
+    using Status = exploration_manager::msg::TrajectoryExecution;
+    stopped = stopped || item.message->status == Status::STOPPED ||
+        item.message->status == Status::OPERATOR_STOPPED;
+  }
+  return stopped;
+}
+
+void FastExplorationFSM::executionStatus(
+    const exploration_manager::msg::TrajectoryExecution::ConstSharedPtr& msg) {
+  using Status = exploration_manager::msg::TrajectoryExecution;
+  if (msg->status == Status::STOPPED || msg->status == Status::OPERATOR_STOPPED) {
+    const auto next = msg->status == Status::OPERATOR_STOPPED ? FINISH :
+        (waiting_for_stop_ ? after_stop_ : PLAN_TRAJ);
+    waiting_for_stop_ = false;
+    pending_execution_.reset();
+    pending_accepted_ = false;
+    active_execution_.reset();
+    fd_->static_state_ = true;
+    fd_->avoid_collision_ = false;
+    stop_confirmed_at_ = node_->now();
+    need_fresh_odom_ = next == PLAN_TRAJ;
+    RCLCPP_INFO(node_->get_logger(), "handoff stop confirmed: %s", msg->detail.c_str());
+    transitState(next, "handoff stopped");
+    return;
+  }
+  if (waiting_for_stop_ || !pending_execution_ ||
+      msg->traj_id != pending_execution_->traj_id_ || pending_accepted_) return;
+  if (msg->status == Status::REJECTED) {
+    RCLCPP_WARN(node_->get_logger(), "handoff rejected id=%ld: %s",
+        static_cast<long>(msg->traj_id), msg->detail.c_str());
+    retryExternalPlan(msg->detail);
+  } else if (msg->status == Status::ACCEPTED) {
+    if ((pending_execution_->start_time_ - node_->now()).seconds() <= stop_reserve_) {
+      stopExternalExecution(PLAN_TRAJ, "acceptance missed the stop reserve");
+      return;
+    }
+    pending_accepted_ = true;
+    RCLCPP_INFO(node_->get_logger(), "handoff acknowledged id=%ld", static_cast<long>(msg->traj_id));
+  }
+}
+
+bool FastExplorationFSM::externalExecutionPending() {
+  if (waiting_for_stop_ || need_fresh_odom_) return true;
+  if (!pending_execution_) return false;
+  const double remaining = (pending_execution_->start_time_ - node_->now()).seconds();
+  if (!pending_accepted_ && remaining <= stop_reserve_) {
+    stopExternalExecution(PLAN_TRAJ, "missing acceptance before the stop reserve");
+    return true;
+  }
+  if (remaining > 0) return true;
+  active_execution_ = std::move(pending_execution_);
+  pending_accepted_ = false;
+  planner_manager_->local_data_ = *active_execution_;
+  active_execution_msg_ = fd_->newest_traj_;
+  fd_->static_state_ = false;
+  swarm_traj_pub_->publish(active_execution_msg_);
+  RCLCPP_INFO(node_->get_logger(), "handoff active id=%d", active_execution_->traj_id_);
+  transitState(EXEC_TRAJ, "handoff active");
+  return true;
+}
+
 void FastExplorationFSM::FSMCallback() {
+  if (!rclcpp::ok(node_->get_node_base_interface()->get_context())) return;
+  if (external_execution_) drainExecutionStatus();
+  if (external_execution_) {
+    if (auto latest = odometry_inbox_.take()) odometryCallback(latest);
+  }
+  if (external_execution_ && externalExecutionPending()) return;
   RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000, "[FSM]: Drone %d state: %s",
       getId(), fd_->state_str_[int(state_)].c_str());
 
@@ -174,6 +326,24 @@ void FastExplorationFSM::FSMCallback() {
     }
 
     case PLAN_TRAJ: {
+      // Static means planning from the vehicle state, not proof of zero velocity.
+      // Never monopolize the executor by solving repeatedly from the same sample.
+      if (external_execution_ && fd_->static_state_) {
+        if (diagnostic_odom_stamp_ns_ <= last_static_plan_odom_ns_) break;
+        last_static_plan_odom_ns_ = diagnostic_odom_stamp_ns_;
+      }
+      const auto planning_now = node_->now();
+      double lead = execution_lead_;
+      if (external_execution_ && active_execution_) {
+        const double remaining = active_execution_->duration_ -
+            (planning_now - active_execution_->start_time_).seconds();
+        lead = std::min(lead, remaining - minimum_lead_);
+        if (lead < minimum_lead_ + stop_reserve_) {
+          stopExternalExecution(PLAN_TRAJ, "insufficient active coverage");
+          break;
+        }
+      }
+      const auto handoff = planning_now + rclcpp::Duration::from_seconds(lead);
       if (fd_->static_state_) {
         // Plan from static state (hover)
         fd_->start_pt_ = fd_->odom_pos_;
@@ -183,7 +353,8 @@ void FastExplorationFSM::FSMCallback() {
       } else {
         // Replan from non-static state, starting from 'replan_time' seconds later
         LocalTrajData* info = &planner_manager_->local_data_;
-        double t_r = (node_->now() - info->start_time_).seconds() + fp_->replan_time_;
+        double t_r = external_execution_ ? (handoff - info->start_time_).seconds() :
+            (node_->now() - info->start_time_).seconds() + fp_->replan_time_;
         fd_->start_pt_ = info->position_traj_.evaluateDeBoorT(t_r);
         fd_->start_vel_ = info->velocity_traj_.evaluateDeBoorT(t_r);
         fd_->start_acc_ = info->acceleration_traj_.evaluateDeBoorT(t_r);
@@ -192,8 +363,66 @@ void FastExplorationFSM::FSMCallback() {
         fd_->start_yaw_(2) = info->yawdotdot_traj_.evaluateDeBoorT(t_r)[0];
       }
       // Inform traj_server the replanning
-      replan_pub_->publish(std_msgs::msg::Empty());
-      int res = callExplorationPlanner();
+      if (!external_execution_) replan_pub_->publish(std_msgs::msg::Empty());
+      const auto start = external_execution_ ? handoff :
+          node_->now() + rclcpp::Duration::from_seconds(fp_->replan_time_);
+      // Diagnostic snapshots only: do not change the planner boundary or acceptance policy.
+      const Eigen::Vector3d diagnostic_start = fd_->start_pt_;
+      const Eigen::Vector3d diagnostic_odom = fd_->odom_pos_;
+      const auto diagnostic_begin = node_->now();
+      if (external_execution_) {
+        RCLCPP_INFO(node_->get_logger(),
+            "handoff_diag begin next=%d static=%d sim_ns=%lld odom_ns=%lld start=[%.9f,%.9f,%.9f] odom=[%.9f,%.9f,%.9f] vel=[%.9f,%.9f,%.9f]",
+            execution_id_ + 1, int(fd_->static_state_),
+            static_cast<long long>(diagnostic_begin.nanoseconds()),
+            static_cast<long long>(diagnostic_odom_stamp_ns_),
+            diagnostic_start.x(), diagnostic_start.y(), diagnostic_start.z(),
+            diagnostic_odom.x(), diagnostic_odom.y(), diagnostic_odom.z(),
+            fd_->start_vel_.x(), fd_->start_vel_.y(), fd_->start_vel_.z());
+      }
+      int res = callExplorationPlanner(start);
+      if (external_execution_) {
+        const auto diagnostic_end = node_->now();
+        if (res == SUCCEED) {
+          const Eigen::Vector3d first = planner_manager_->local_data_.position_traj_.evaluateDeBoorT(0.0);
+          RCLCPP_INFO(node_->get_logger(),
+              "handoff_diag end next=%d result=%d sim_ns=%lld first=[%.9f,%.9f,%.9f] boundary_error=%.9f odom=[%.9f,%.9f,%.9f] odom_ns=%lld solve_sim_s=%.9f",
+              execution_id_ + 1, res, static_cast<long long>(diagnostic_end.nanoseconds()),
+              first.x(), first.y(), first.z(), (first - diagnostic_start).norm(),
+              fd_->odom_pos_.x(), fd_->odom_pos_.y(), fd_->odom_pos_.z(),
+              static_cast<long long>(diagnostic_odom_stamp_ns_), (diagnostic_end - diagnostic_begin).seconds());
+        } else {
+          RCLCPP_INFO(node_->get_logger(), "handoff_diag end next=%d result=%d sim_ns=%lld solve_sim_s=%.9f",
+              execution_id_ + 1, res, static_cast<long long>(diagnostic_end.nanoseconds()),
+              (diagnostic_end - diagnostic_begin).seconds());
+        }
+      }
+      if (!rclcpp::ok(node_->get_node_base_interface()->get_context())) return;
+      // A stop received during a synchronous solve must win over its output.
+      if (external_execution_ && drainExecutionStatus()) break;
+      if (external_execution_) {
+        if (res == SUCCEED) {
+          pending_execution_ = std::make_shared<LocalTrajData>(planner_manager_->local_data_);
+          pending_execution_->traj_id_ = ++execution_id_;
+          fd_->newest_traj_.traj_id = execution_id_;
+          fd_->newest_traj_.drone_id = getId();
+        }
+        if (active_execution_) planner_manager_->local_data_ = *active_execution_;
+        if (res == NO_GRID) {
+          fd_->last_check_frontier_time_ = node_->now();
+          RCLCPP_WARN(node_->get_logger(), "No grid");
+          stopExternalExecution(IDLE, "no grid");
+        } else if (res != SUCCEED ||
+            (handoff - node_->now()).seconds() < minimum_lead_ + stop_reserve_) {
+          retryExternalPlan(res == SUCCEED ? "solver missed submission window" : "solver failed");
+        } else {
+          RCLCPP_INFO(node_->get_logger(), "handoff submit id=%d active=%d start=%.9f",
+              execution_id_, active_execution_ ? active_execution_->traj_id_ : 0, handoff.seconds());
+          execution_plan_pub_->publish(fd_->newest_traj_);
+          transitState(PUB_TRAJ, "handoff submit");
+        }
+        break;
+      }
       if (res == SUCCEED) {
         transitState(PUB_TRAJ, "FSM");
       } else if (res == FAIL) {  // Keep trying to replan
@@ -241,7 +470,9 @@ void FastExplorationFSM::FSMCallback() {
         if (t_cur > fp_->replan_thresh2_ && expl_manager_->frontier_finder_->isFrontierCovered()) {
           RCLCPP_WARN(node_->get_logger(), "Replan: cluster covered=====================================");
           need_replan = true;
-        } else if (info->duration_ - t_cur < fp_->replan_thresh1_) {
+        } else if (info->duration_ - t_cur < (external_execution_ ?
+            std::max(fp_->replan_thresh1_, execution_lead_ + 2 * minimum_lead_) :
+            fp_->replan_thresh1_)) {
           // Replan if traj is almost fully executed
           RCLCPP_WARN(node_->get_logger(), "Replan: traj fully executed=================================");
           need_replan = true;
@@ -254,12 +485,18 @@ void FastExplorationFSM::FSMCallback() {
         if (need_replan) {
           if (expl_manager_->updateFrontierStruct(fd_->odom_pos_) != 0) {
             // Update frontier and plan new motion
-            thread vis_thread(&FastExplorationFSM::visualize, this, 1);
-            vis_thread.detach();
+            if (!external_execution_) {
+              thread vis_thread(&FastExplorationFSM::visualize, this, 1);
+              vis_thread.detach();
+            }
             transitState(PLAN_TRAJ, "FSM");
           } else {
             // No frontier detected, finish exploration
             fd_->last_check_frontier_time_ = node_->now();
+            if (external_execution_) {
+              stopExternalExecution(IDLE, "no frontier");
+              break;
+            }
             transitState(IDLE, "FSM");
             RCLCPP_WARN(node_->get_logger(), "Idle since no frontier is detected");
             fd_->static_state_ = true;
@@ -272,7 +509,11 @@ void FastExplorationFSM::FSMCallback() {
         // Check if reach goal
         auto pos = info->position_traj_.evaluateDeBoorT(t_cur);
         if ((pos - expl_manager_->ed_->next_pos_).norm() < 1.0) {
-          replan_pub_->publish(std_msgs::msg::Empty());
+          if (external_execution_) {
+            stopExternalExecution(FINISH, "return finished");
+            break;
+          }
+          if (!external_execution_) replan_pub_->publish(std_msgs::msg::Empty());
           clearVisMarker();
           transitState(FINISH, "FSM");
           return;
@@ -281,8 +522,10 @@ void FastExplorationFSM::FSMCallback() {
           // Replan for going back
           replan_pub_->publish(std_msgs::msg::Empty());
           transitState(PLAN_TRAJ, "FSM");
-          thread vis_thread(&FastExplorationFSM::visualize, this, 1);
-          vis_thread.detach();
+          if (!external_execution_) {
+            thread vis_thread(&FastExplorationFSM::visualize, this, 1);
+            vis_thread.detach();
+          }
         }
       }
 
@@ -291,9 +534,7 @@ void FastExplorationFSM::FSMCallback() {
   }
 }
 
-int FastExplorationFSM::callExplorationPlanner() {
-  rclcpp::Time time_r = node_->now() + rclcpp::Duration::from_seconds(fp_->replan_time_);
-
+int FastExplorationFSM::callExplorationPlanner(const rclcpp::Time& time_r) {
   int res;
   if (fd_->avoid_collision_ || fd_->go_back_) {  // Only replan trajectory
     res = expl_manager_->planTrajToView(fd_->start_pt_, fd_->start_vel_, fd_->start_acc_,
@@ -306,7 +547,7 @@ int FastExplorationFSM::callExplorationPlanner() {
 
   if (res == SUCCEED) {
     auto info = &planner_manager_->local_data_;
-    info->start_time_ = (node_->now() - time_r).seconds() > 0 ? node_->now() : time_r;
+    info->start_time_ = !external_execution_ && node_->now() > time_r ? node_->now() : time_r;
 
     bspline::msg::Bspline bspline;
     bspline.order = planner_manager_->pp_.bspline_degree_;
@@ -652,11 +893,15 @@ void FastExplorationFSM::triggerCallback(
 }
 
 void FastExplorationFSM::safetyCallback() {
-  if (state_ == EXPL_STATE::EXEC_TRAJ) {
+  if (state_ == EXPL_STATE::EXEC_TRAJ || (external_execution_ && active_execution_)) {
     // Check safety and trigger replan if necessary
     double dist;
     bool safe = planner_manager_->checkTrajCollision(dist);
     if (!safe) {
+      if (external_execution_) {
+        stopExternalExecution(PLAN_TRAJ, "active trajectory collision");
+        return;
+      }
       RCLCPP_WARN(node_->get_logger(), "Replan: collision detected==================================");
       fd_->avoid_collision_ = true;
       transitState(PLAN_TRAJ, "safetyCallback");
@@ -665,6 +910,13 @@ void FastExplorationFSM::safetyCallback() {
 }
 
 void FastExplorationFSM::odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
+  if (external_execution_) {
+    const rclcpp::Time stamp(msg->header.stamp, node_->get_clock()->get_clock_type());
+    const double age = (node_->now() - stamp).seconds();
+    if (age < 0 || age > 0.5 || stamp.nanoseconds() <= diagnostic_odom_stamp_ns_) return;
+    if (need_fresh_odom_ && stamp >= stop_confirmed_at_) need_fresh_odom_ = false;
+  }
+  diagnostic_odom_stamp_ns_ = rclcpp::Time(msg->header.stamp).nanoseconds();
   fd_->odom_pos_(0) = msg->pose.pose.position.x;
   fd_->odom_pos_(1) = msg->pose.pose.position.y;
   fd_->odom_pos_(2) = msg->pose.pose.position.z;
@@ -689,6 +941,12 @@ void FastExplorationFSM::odometryCallback(const nav_msgs::msg::Odometry::ConstSh
 
 void FastExplorationFSM::transitState(EXPL_STATE new_state, string pos_call) {
   int pre_s = int(state_);
+  if (expl_manager_->sdf_map_->diagnosticEnabled()) {
+    expl_manager_->sdf_map_->diagnosticWrite("grid_fsm",
+        ",\"drone_id\":"+std::to_string(getId())+",\"from\":"+std::to_string(pre_s)
+        +",\"to\":"+std::to_string(int(new_state))+",\"assigned\":"
+        +gridDiagnosticIds(expl_manager_->ed_->swarm_state_[getId()-1].grid_ids_));
+  }
   state_ = new_state;
   RCLCPP_INFO_STREAM(node_->get_logger(), "[" + pos_call + "]: Drone "
                                             << getId() << " from " + fd_->state_str_[pre_s]
@@ -750,6 +1008,14 @@ void FastExplorationFSM::droneStateMsgCallback(
 
 void FastExplorationFSM::optTimerCallback() {
   if (state_ == INIT) return;
+
+  // The synchronous pair solver shares the FSM/map callback group. While a
+  // trajectory handoff or stop is outstanding, let the FSM consume feedback
+  // and reach its deadline before starting another allocation. Keep shared
+  // planner state serialized; do not relax the execution deadlines.
+  if (external_execution_ &&
+      (pending_execution_ || waiting_for_stop_ || need_fresh_odom_)) return;
+
 
   // Select nearby drone not interacting with recently
   auto& states = expl_manager_->ed_->swarm_state_;
@@ -847,6 +1113,18 @@ void FastExplorationFSM::optTimerCallback() {
       { first_ids1, first_ids2 }, { second_ids1, second_ids2 }, true);
   std::cout << "cur cost : " << cur_app1 << ", " << cur_app2 << ", " << cur_app1 + cur_app2
             << std::endl;
+  if (expl_manager_->sdf_map_->diagnosticEnabled()) {
+    std::ostringstream out; out.precision(17);
+    out << ",\"drone_id\":" << getId() << ",\"peer\":" << select_id << ",\"stamp\":" << tn
+        << ",\"before_self\":" << gridDiagnosticIds(state1.grid_ids_)
+        << ",\"before_peer\":" << gridDiagnosticIds(state2.grid_ids_)
+        << ",\"candidate_self\":" << gridDiagnosticIds(ego_ids)
+        << ",\"candidate_peer\":" << gridDiagnosticIds(other_ids)
+        << ",\"missed\":" << gridDiagnosticIds(missed)
+        << ",\"previous_cost\":" << prev_app1+prev_app2 << ",\"candidate_cost\":" << cur_app1+cur_app2
+        << ",\"cost_rejected\":" << int(cur_app1+cur_app2>prev_app1+prev_app2+0.1 && state_!=WAIT_TRIGGER);
+    expl_manager_->sdf_map_->diagnosticWrite("grid_allocation",out.str());
+  }
   if (cur_app1 + cur_app2 > prev_app1 + prev_app2 + 0.1) {
     RCLCPP_ERROR(node_->get_logger(), "Larger cost after reallocation");
     if (state_!=WAIT_TRIGGER) {
@@ -978,6 +1256,14 @@ void FastExplorationFSM::optResMsgCallback(
   ed->wait_response_ = false;
   RCLCPP_WARN(node_->get_logger(), "get response %d", int(msg->status));
 
+  if (expl_manager_->sdf_map_->diagnosticEnabled()) {
+    std::ostringstream out; out.precision(17);
+    out << ",\"drone_id\":" << getId() << ",\"peer\":" << msg->from_drone_id
+        << ",\"stamp\":" << msg->stamp << ",\"status\":" << int(msg->status)
+        << ",\"candidate_self\":" << gridDiagnosticIds(ed->ego_ids_)
+        << ",\"candidate_peer\":" << gridDiagnosticIds(ed->other_ids_);
+    expl_manager_->sdf_map_->diagnosticWrite("grid_allocation_response",out.str());
+  }
   if (msg->status != 1) return;  // Receive 1 for valid opt
 
   auto& state1 = ed->swarm_state_[getId() - 1];
@@ -1035,9 +1321,13 @@ void FastExplorationFSM::swarmTrajCallback(const bspline::msg::Bspline::ConstSha
   sdat.swarm_trajs_[msg->drone_id - 1].start_time_ = rclcpp::Time(msg->start_time).seconds();
   sdat.receive_flags_[msg->drone_id - 1] = true;
 
-  if (state_ == EXEC_TRAJ) {
+  if (state_ == EXEC_TRAJ || (external_execution_ && active_execution_)) {
     // Check collision with received trajectory
     if (!planner_manager_->checkSwarmCollision(msg->drone_id)) {
+      if (external_execution_) {
+        stopExternalExecution(PLAN_TRAJ, "active trajectory swarm conflict");
+        return;
+      }
       RCLCPP_ERROR(node_->get_logger(), "Drone %d collide with drone %d.", sdat.drone_id_, msg->drone_id);
       fd_->avoid_collision_ = true;
       transitState(PLAN_TRAJ, "swarmTrajCallback");
@@ -1047,10 +1337,12 @@ void FastExplorationFSM::swarmTrajCallback(const bspline::msg::Bspline::ConstSha
 
 void FastExplorationFSM::swarmTrajTimerCallback() {
   // Broadcast newest traj of this drone to others
-  if (state_ == EXEC_TRAJ) {
+  if (external_execution_ && active_execution_) {
+    swarm_traj_pub_->publish(active_execution_msg_);
+  } else if (state_ == EXEC_TRAJ) {
     swarm_traj_pub_->publish(fd_->newest_traj_);
 
-  } else if (state_ == WAIT_TRIGGER) {
+  } else if (state_ == WAIT_TRIGGER || (external_execution_ && fd_->have_odom_)) {
     // Publish a virtual traj at current pose, to avoid collision
     bspline::msg::Bspline bspline;
     bspline.order = planner_manager_->pp_.bspline_degree_;

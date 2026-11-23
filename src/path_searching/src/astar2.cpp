@@ -45,6 +45,7 @@ void Astar::setResolution(const double& res) {
 }
 
 int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt, bool optimistic) {
+  diagnostics_ = SearchDiagnostics{};
   NodePtr cur_node = path_node_pool_[0];
   cur_node->parent = NULL;
   cur_node->position = start_pt;
@@ -68,6 +69,7 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
                      abs(cur_node->index(1) - end_index(1)) <= 1 &&
                      abs(cur_node->index(2) - end_index(2)) <= 1;
     if (reach_end) {
+      diagnostics_.reason = "reached";
       backtrack(cur_node, end_pt);
       return REACH_END;
     }
@@ -75,6 +77,7 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
     // Early termination if time up
     if (rclcpp::Clock().now().seconds() - t1 > max_search_time_) {
       // std::cout << "early";
+      diagnostics_.reason = "time_limit";
       early_terminate_cost_ = cur_node->g_score + getDiagHeu(cur_node->position, end_pt);
       return NO_PATH;
     }
@@ -83,6 +86,7 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
     open_set_map_.erase(cur_node->index);
     close_set_map_.insert(make_pair(cur_node->index, 1));
     iter_num_ += 1;
+    diagnostics_.expanded = iter_num_;
 
     Eigen::Vector3d cur_pos = cur_node->position;
     Eigen::Vector3d nbr_pos;
@@ -96,13 +100,16 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
           nbr_pos = cur_pos + step;
           // Check safety
           if (!edt_env_->sdf_map_->isInBox(nbr_pos)) {
+            if (iter_num_ == 1) ++diagnostics_.first_outside;
             // std::cout << "not in box" << std::endl;
             continue;
           }
 
           if (edt_env_->sdf_map_->getInflateOccupancy(nbr_pos) == 1 ||
-              (!optimistic && edt_env_->sdf_map_->getOccupancy(nbr_pos) == SDFMap::UNKNOWN))
+              (!optimistic && edt_env_->sdf_map_->getOccupancy(nbr_pos) == SDFMap::UNKNOWN)) {
+            if (iter_num_ == 1) ++diagnostics_.first_occupied_or_unknown;
             continue;
+          }
 
           bool safe = true;
           Vector3d dir = nbr_pos - cur_pos;
@@ -117,7 +124,11 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
               break;
             }
           }
-          if (!safe) continue;
+          if (!safe) {
+            if (iter_num_ == 1) ++diagnostics_.first_ray_blocked;
+            continue;
+          }
+          if (iter_num_ == 1) ++diagnostics_.first_admitted;
 
           // Check not in close set
           Eigen::Vector3i nbr_idx;
@@ -131,6 +142,7 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
             neighbor = path_node_pool_[use_node_num_];
             use_node_num_ += 1;
             if (use_node_num_ == allocate_num_) {
+              diagnostics_.reason = "node_pool";
               cout << "run out of node pool." << endl;
               return NO_PATH;
             }
@@ -148,6 +160,7 @@ int Astar::search(const Eigen::Vector3d& start_pt, const Eigen::Vector3d& end_pt
           open_set_map_[nbr_idx] = neighbor;
         }
   }
+  diagnostics_.reason = "open_set_empty";
   // cout << "open set empty, no path!" << endl;
   // cout << "use node num: " << use_node_num_ << endl;
   // cout << "iter num: " << iter_num_ << endl;

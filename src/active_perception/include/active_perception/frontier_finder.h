@@ -7,6 +7,7 @@
 #include <vector>
 #include <list>
 #include <utility>
+#include <cstdint>
 
 using Eigen::Vector3d;
 using std::list;
@@ -33,6 +34,8 @@ struct Viewpoint {
 
 // A frontier cluster, the viewpoints to cover it
 struct Frontier {
+  // Diagnostic identity is local to one node/session; never used by planning.
+  uint64_t diagnostic_uid_ = 0, diagnostic_sample_cycle_ = 0;
   // Complete voxels belonging to the cluster
   vector<Vector3d> cells_;
   // down-sampled voxels filtered by voxel grid filter
@@ -56,6 +59,7 @@ public:
   ~FrontierFinder();
 
   void searchFrontiers();
+  void diagnosticSnapshot(const char* stage);
   void computeFrontiersToVisit();
 
   void getFrontiers(vector<vector<Vector3d>>& clusters);
@@ -100,8 +104,17 @@ private:
   void downsample(const vector<Vector3d>& cluster_in, vector<Vector3d>& cluster_out);
   void sampleViewpoints(Frontier& frontier);
 
-  int countVisibleCells(const Vector3d& pos, const double& yaw, const vector<Vector3d>& cluster);
-  bool isNearUnknown(const Vector3d& pos);
+  struct VisibilityDiagnostic {
+    int outside_fov = 0, blocked_inflate = 0, blocked_unknown = 0;
+  };
+  int countVisibleCells(const Vector3d& pos, const double& yaw, const vector<Vector3d>& cluster,
+      VisibilityDiagnostic* diagnostic = nullptr);
+  bool isNearUnknown(const Vector3d& pos, Vector3d* unknown_witness = nullptr);
+  bool decisionDiagnostics() const;
+  std::string diagnosticCluster(const Frontier& ftr) const;
+  void diagnosticLifecycle(const Frontier& ftr, const char* event);
+  bool decision_diagnostics_ = false;
+  uint64_t diagnostic_next_uid_ = 0, diagnostic_cycle_ = 0;
   vector<Eigen::Vector3i> sixNeighbors(const Eigen::Vector3i& voxel);
   vector<Eigen::Vector3i> tenNeighbors(const Eigen::Vector3i& voxel);
   vector<Eigen::Vector3i> allNeighbors(const Eigen::Vector3i& voxel);

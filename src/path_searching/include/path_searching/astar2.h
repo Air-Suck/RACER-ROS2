@@ -50,6 +50,15 @@ public:
   std::vector<Eigen::Vector3d> getPath();
   std::vector<Eigen::Vector3d> getVisited();
   double getEarlyTerminateCost();
+  struct SearchDiagnostics {
+    const char* reason = "not_run";
+    int expanded = 0;
+    int first_outside = 0;
+    int first_occupied_or_unknown = 0;
+    int first_ray_blocked = 0;
+    int first_admitted = 0;
+  };
+  const SearchDiagnostics& diagnostics() const { return diagnostics_; }
 
   double lambda_heu_;
   double max_search_time_;
@@ -60,6 +69,8 @@ private:
   double getDiagHeu(const Eigen::Vector3d& x1, const Eigen::Vector3d& x2);
   double getManhHeu(const Eigen::Vector3d& x1, const Eigen::Vector3d& x2);
   double getEuclHeu(const Eigen::Vector3d& x1, const Eigen::Vector3d& x2);
+
+  SearchDiagnostics diagnostics_;
 
   // main data structure
   vector<NodePtr> path_node_pool_;

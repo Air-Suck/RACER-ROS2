@@ -104,11 +104,25 @@ bool FastPlannerManager::checkTrajCollision(double& distance) {
   double radius = 0.0;
   Eigen::Vector3d fut_pt;
   double fut_t = 0.02;
+  std::string diagnostic_rows;
+  const auto diagnostic_now = node_->now().nanoseconds();
+  auto record = [&](bool safe) {
+    if (sdf_map_->diagnosticEnabled()) sdf_map_->diagnosticWrite("collision_check",
+      ",\"trajectory_id\":" + std::to_string(local_data_.traj_id_) +
+      ",\"query_sim_ns\":" + std::to_string(diagnostic_now) +
+      ",\"safe\":" + (safe ? "true" : "false") + ",\"samples\":[" + diagnostic_rows + "]");
+  };
 
   while (radius < 6.0 && t_now + fut_t < local_data_.duration_) {
     fut_pt = local_data_.position_traj_.evaluateDeBoorT(t_now + fut_t);
     // double dist = edt_environment_->sdf_map_->getDistance(fut_pt);
-    if (sdf_map_->getInflateOccupancy(fut_pt) == 1) {
+    const int inflated = sdf_map_->getInflateOccupancy(fut_pt);
+    if (sdf_map_->diagnosticEnabled()) {
+      if (!diagnostic_rows.empty()) diagnostic_rows += ",";
+      diagnostic_rows += sdf_map_->diagnosticSample(fut_pt, inflated);
+    }
+    if (inflated == 1) {
+      record(false);
       distance = radius;
       // std::cout << "collision at: " << fut_pt.transpose() << ", dist: " << dist << std::endl;
       std::cout << "collision at: " << fut_pt.transpose() << std::endl;
@@ -118,6 +132,7 @@ bool FastPlannerManager::checkTrajCollision(double& distance) {
     fut_t += 0.02;
   }
 
+  record(true);
   return true;
 }
 

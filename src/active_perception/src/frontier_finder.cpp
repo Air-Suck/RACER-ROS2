@@ -20,11 +20,54 @@
 #include <pcl/filters/voxel_grid.h>
 
 #include <Eigen/Eigenvalues>
+#include <sstream>
+#include <cmath>
 
 namespace fast_planner {
+
+// These serializers observe existing state only. Non-finite diagnostics remain valid JSON.
+static std::string frontierDiagnosticNumber(double value) {
+  if (!std::isfinite(value)) return "null";
+  std::ostringstream out; out.precision(17); out << value; return out.str();
+}
+static std::string frontierDiagnosticVector(const Vector3d& value) {
+  return "["+frontierDiagnosticNumber(value.x())+","+frontierDiagnosticNumber(value.y())
+      +","+frontierDiagnosticNumber(value.z())+"]";
+}
+bool FrontierFinder::decisionDiagnostics() const {
+  return decision_diagnostics_ && edt_env_->sdf_map_->diagnosticEnabled();
+}
+std::string FrontierFinder::diagnosticCluster(const Frontier& ftr) const {
+  std::ostringstream out;
+  out << "{\"uid\":" << ftr.diagnostic_uid_ << ",\"sample_cycle\":" << ftr.diagnostic_sample_cycle_
+      << ",\"cells\":" << ftr.cells_.size() << ",\"filtered_cells\":" << ftr.filtered_cells_.size()
+      << ",\"viewpoints\":" << ftr.viewpoints_.size();
+  if (!ftr.cells_.empty()) out << ",\"center\":" << frontierDiagnosticVector(ftr.average_)
+      << ",\"box_min\":" << frontierDiagnosticVector(ftr.box_min_)
+      << ",\"box_max\":" << frontierDiagnosticVector(ftr.box_max_);
+  out << "}"; return out.str();
+}
+void FrontierFinder::diagnosticLifecycle(const Frontier& ftr, const char* event) {
+  if (!decisionDiagnostics()) return;
+  edt_env_->sdf_map_->diagnosticWrite("frontier_lifecycle", ",\"cycle\":"+std::to_string(diagnostic_cycle_)
+      +",\"event\":\""+event+"\",\"cluster\":"+diagnosticCluster(ftr));
+}
+void FrontierFinder::diagnosticSnapshot(const char* stage) {
+  if (!decisionDiagnostics()) return;
+  std::ostringstream out; out << ",\"cycle\":" << diagnostic_cycle_ << ",\"stage\":\"" << stage << "\"";
+  auto append = [&](const char* name, const list<Frontier>& clusters) {
+    out << ",\"" << name << "\":["; bool first = true;
+    for (const auto& ftr : clusters) { if (!first) out << ","; first = false; out << diagnosticCluster(ftr); }
+    out << "]";
+  };
+  append("active", frontiers_); append("dormant", dormant_frontiers_);
+  edt_env_->sdf_map_->diagnosticWrite("frontier_snapshot", out.str());
+}
+
 FrontierFinder::FrontierFinder(
     const EDTEnvironment::Ptr& edt, const rclcpp::Node::SharedPtr& node) {
   this->edt_env_ = edt;
+  decision_diagnostics_ = getParam<bool>(node, "frontier.decision_diagnostics", false);
   int voxel_num = edt->sdf_map_->getVoxelNum();
   frontier_flag_ = vector<char>(voxel_num, 0);
   fill(frontier_flag_.begin(), frontier_flag_.end(), 0);
@@ -57,6 +100,7 @@ FrontierFinder::~FrontierFinder() {
 }
 
 void FrontierFinder::searchFrontiers() {
+  if (decisionDiagnostics()) ++diagnostic_cycle_;
   tmp_frontiers_.clear();
 
   // Bounding box of updated region
@@ -90,19 +134,24 @@ void FrontierFinder::searchFrontiers() {
   for (auto iter = frontiers_.begin(); iter != frontiers_.end();) {
     // haveOverlap(iter->box_min_, iter->box_max_, update_min, update_max)
     if (haveAnyOverlap(iter->box_min_, iter->box_max_, mins, maxs) && isFrontierChanged(*iter)) {
+      diagnosticLifecycle(*iter, "removed_active");
       resetFlag(iter, frontiers_);
       removed_ids_.push_back(rmv_idx);
     } else {
+      diagnosticLifecycle(*iter, "retained_active");
       ++rmv_idx;
       ++iter;
     }
   }
   // std::cout << "After remove: " << frontiers_.size() << std::endl;
   for (auto iter = dormant_frontiers_.begin(); iter != dormant_frontiers_.end();) {
-    if (haveAnyOverlap(iter->box_min_, iter->box_max_, mins, maxs) && isFrontierChanged(*iter))
+    if (haveAnyOverlap(iter->box_min_, iter->box_max_, mins, maxs) && isFrontierChanged(*iter)) {
+      diagnosticLifecycle(*iter, "removed_dormant");
       resetFlag(iter, dormant_frontiers_);
-    else
+    } else {
+      diagnosticLifecycle(*iter, "retained_dormant");
       ++iter;
+    }
   }
 
   // Search new frontier within box slightly inflated from updated box
@@ -428,8 +477,13 @@ void FrontierFinder::computeFrontiersToVisit() {
   int new_dormant_num = 0;
   // Try find viewpoints for each cluster and categorize them according to viewpoint number
   for (auto& tmp_ftr : tmp_frontiers_) {
-    // Search viewpoints around frontier
+    // Only new clusters are sampled, exactly as before; IDs do not affect list order.
+    if (decisionDiagnostics()) {
+      tmp_ftr.diagnostic_uid_ = ++diagnostic_next_uid_;
+      tmp_ftr.diagnostic_sample_cycle_ = diagnostic_cycle_;
+    }
     sampleViewpoints(tmp_ftr);
+    diagnosticLifecycle(tmp_ftr, tmp_ftr.viewpoints_.empty() ? "sampled_dormant" : "sampled_active");
     if (!tmp_ftr.viewpoints_.empty()) {
       ++new_num;
       list<Frontier>::iterator inserted = frontiers_.insert(frontiers_.end(), tmp_ftr);
@@ -451,6 +505,7 @@ void FrontierFinder::computeFrontiersToVisit() {
   // std::cout << "\nnew num: " << new_num << ", new dormant: " << new_dormant_num << std::endl;
   std::cout << "Frontier num: " << frontiers_.size() << ", " << dormant_frontiers_.size()
             << std::endl;
+  diagnosticSnapshot("after_classification");
 }
 
 void FrontierFinder::getTopViewpointsInfo(const Vector3d& cur_pos, vector<Eigen::Vector3d>& points,
@@ -870,6 +925,21 @@ void FrontierFinder::findViewpoints(
 
 // Sample viewpoints around frontier's average position, check coverage to the frontier cells
 void FrontierFinder::sampleViewpoints(Frontier& frontier) {
+  const bool record = decisionDiagnostics();
+  std::ostringstream candidates;
+  int candidate_count = 0;
+  auto log_candidate = [&](const Vector3d& p, const char* reason, const Vector3d* witness,
+      const double* yaw, int visible, const VisibilityDiagnostic& stats) {
+    if (!record) return;
+    if (candidate_count++) candidates << ",";
+    candidates << "{\"position\":" << frontierDiagnosticVector(p)
+        << ",\"first_result\":\"" << reason << "\",\"unknown_witness\":"
+        << (witness ? frontierDiagnosticVector(*witness) : "null")
+        << ",\"yaw\":" << (yaw ? frontierDiagnosticNumber(*yaw) : "null")
+        << ",\"visible\":" << visible << ",\"outside_fov\":" << stats.outside_fov
+        << ",\"blocked_inflate\":" << stats.blocked_inflate
+        << ",\"blocked_unknown\":" << stats.blocked_unknown << "}";
+  };
 
   // Evaluate sample viewpoints on circles, find ones that cover most cells
   for (double rc = candidate_rmin_, dr = (candidate_rmax_ - candidate_rmin_) / candidate_rnum_;
@@ -878,9 +948,17 @@ void FrontierFinder::sampleViewpoints(Frontier& frontier) {
       const Vector3d sample_pos = frontier.average_ + rc * Vector3d(cos(phi), sin(phi), 0);
 
       // Qualified viewpoint is in bounding box and in safe region
-      if (!edt_env_->sdf_map_->isInBox(sample_pos) ||
-          edt_env_->sdf_map_->getInflateOccupancy(sample_pos) == 1 || isNearUnknown(sample_pos))
-        continue;
+      VisibilityDiagnostic stats;
+      Vector3d witness;
+      if (!edt_env_->sdf_map_->isInBox(sample_pos)) {
+        log_candidate(sample_pos, "outside_box", nullptr, nullptr, -1, stats); continue;
+      }
+      if (edt_env_->sdf_map_->getInflateOccupancy(sample_pos) == 1) {
+        log_candidate(sample_pos, "inflated_occupancy", nullptr, nullptr, -1, stats); continue;
+      }
+      if (isNearUnknown(sample_pos, record ? &witness : nullptr)) {
+        log_candidate(sample_pos, "near_unknown", &witness, nullptr, -1, stats); continue;
+      }
 
       // Compute average yaw
       auto& cells = frontier.filtered_cells_;
@@ -895,7 +973,9 @@ void FrontierFinder::sampleViewpoints(Frontier& frontier) {
       avg_yaw = avg_yaw / cells.size() + atan2(ref_dir[1], ref_dir[0]);
       wrapYaw(avg_yaw);
       // Compute the fraction of covered and visible cells
-      int visib_num = countVisibleCells(sample_pos, avg_yaw, cells);
+      int visib_num = countVisibleCells(sample_pos, avg_yaw, cells, record ? &stats : nullptr);
+      log_candidate(sample_pos, visib_num > min_visib_num_ ? "accepted" : "insufficient_visible",
+          nullptr, &avg_yaw, visib_num, stats);
       if (visib_num > min_visib_num_) {
         Viewpoint vp = { sample_pos, avg_yaw, visib_num };
         frontier.viewpoints_.push_back(vp);
@@ -903,6 +983,14 @@ void FrontierFinder::sampleViewpoints(Frontier& frontier) {
       }
       // }
     }
+  if (record) {
+    Vector3d lo, hi; edt_env_->sdf_map_->getBox(lo, hi);
+    edt_env_->sdf_map_->diagnosticWrite("frontier_candidates",
+        ",\"cycle\":"+std::to_string(diagnostic_cycle_)+",\"cluster\":"+diagnosticCluster(frontier)
+        +",\"box_min\":"+frontierDiagnosticVector(lo)+",\"box_max\":"+frontierDiagnosticVector(hi)
+        +",\"min_visible\":"+std::to_string(min_visib_num_)+",\"candidate_count\":"+std::to_string(candidate_count)
+        +",\"candidates\":["+candidates.str()+"]");
+  }
 }
 
 bool FrontierFinder::isFrontierCovered() {
@@ -940,35 +1028,45 @@ bool FrontierFinder::isFrontierCovered() {
   return false;
 }
 
-bool FrontierFinder::isNearUnknown(const Eigen::Vector3d& pos) {
+bool FrontierFinder::isNearUnknown(const Eigen::Vector3d& pos, Vector3d* unknown_witness) {
   const int vox_num = floor(min_candidate_clearance_ / resolution_);
   for (int x = -vox_num; x <= vox_num; ++x)
     for (int y = -vox_num; y <= vox_num; ++y)
       for (int z = -1; z <= 1; ++z) {
         Eigen::Vector3d vox;
         vox << pos[0] + x * resolution_, pos[1] + y * resolution_, pos[2] + z * resolution_;
-        if (edt_env_->sdf_map_->getOccupancy(vox) == SDFMap::UNKNOWN) return true;
+        if (edt_env_->sdf_map_->getOccupancy(vox) == SDFMap::UNKNOWN) {
+          if (unknown_witness) *unknown_witness = vox;
+          return true;
+        }
       }
   return false;
 }
 
 int FrontierFinder::countVisibleCells(
-    const Eigen::Vector3d& pos, const double& yaw, const vector<Eigen::Vector3d>& cluster) {
+    const Eigen::Vector3d& pos, const double& yaw, const vector<Eigen::Vector3d>& cluster,
+    VisibilityDiagnostic* diagnostic) {
   percep_utils_->setPose(pos, yaw);
   int visib_num = 0;
   Eigen::Vector3i idx;
   for (auto cell : cluster) {
     // Check if frontier cell is inside FOV
-    if (!percep_utils_->insideFOV(cell)) continue;
+    if (!percep_utils_->insideFOV(cell)) {
+      if (diagnostic) ++diagnostic->outside_fov;
+      continue;
+    }
 
     // Check if frontier cell is visible (not occulded by obstacles)
     raycaster_->input(cell, pos);
     bool visib = true;
     while (raycaster_->nextId(idx)) {
-      if (edt_env_->sdf_map_->getInflateOccupancy(idx) == 1 ||
-          edt_env_->sdf_map_->getOccupancy(idx) == SDFMap::UNKNOWN) {
-        visib = false;
-        break;
+      if (edt_env_->sdf_map_->getInflateOccupancy(idx) == 1) {
+        if (diagnostic) ++diagnostic->blocked_inflate;
+        visib = false; break;
+      }
+      if (edt_env_->sdf_map_->getOccupancy(idx) == SDFMap::UNKNOWN) {
+        if (diagnostic) ++diagnostic->blocked_unknown;
+        visib = false; break;
       }
     }
     if (visib) visib_num += 1;

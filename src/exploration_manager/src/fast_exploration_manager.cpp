@@ -128,16 +128,27 @@ bool FastExplorationManager::callService(
     const typename rclcpp::Client<ServiceT>::SharedPtr& client,
     const typename ServiceT::Request::SharedPtr& request,
     const char* failure_message) {
-  if (!client->wait_for_service(100ms)) {
-    RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
+  const auto context = node_->get_node_base_interface()->get_context();
+  if (!rclcpp::ok(context)) return false;
+  try {
+    if (!client->wait_for_service(100ms)) {
+      if (rclcpp::ok(context)) RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
+      return false;
+    }
+    if (!rclcpp::ok(context)) return false;
+    auto future = client->async_send_request(request);
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (rclcpp::ok(context) && std::chrono::steady_clock::now() < deadline) {
+      if (future.wait_for(50ms) == std::future_status::ready) return rclcpp::ok(context);
+    }
+    client->remove_pending_request(future);
+    if (rclcpp::ok(context)) RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
+    return false;
+  } catch (const rclcpp::exceptions::RCLError&) {
+    // Shutdown can race the check above; do not hide errors in a live context.
+    if (rclcpp::ok(context)) throw;
     return false;
   }
-  auto future = client->async_send_request(request);
-  if (future.wait_for(30s) != std::future_status::ready) {
-    RCLCPP_ERROR(node_->get_logger(), "%s", failure_message);
-    return false;
-  }
-  return true;
 }
 
 int FastExplorationManager::planExploreMotion(
@@ -336,7 +347,17 @@ int FastExplorationManager::planTrajToView(const Vector3d& pos, const Vector3d& 
   bool optimistic = ed_->plan_num_ < ep_->init_plan_num_;
   planner_manager_->path_finder_->reset();
   if (planner_manager_->path_finder_->search(pos, next_pos, optimistic) != Astar::REACH_END) {
+    const auto& diag = planner_manager_->path_finder_->diagnostics();
     RCLCPP_ERROR(node_->get_logger(), "No path to next viewpoint");
+    RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
+        "path failure: reason=%s expanded=%d first_outside=%d first_occupied_or_unknown=%d "
+        "first_ray_blocked=%d first_admitted=%d start=(%.6f,%.6f,%.6f) end=(%.6f,%.6f,%.6f) "
+        "start_in_box=%d end_in_box=%d start_inflated=%d end_inflated=%d optimistic=%d",
+        diag.reason, diag.expanded, diag.first_outside, diag.first_occupied_or_unknown,
+        diag.first_ray_blocked, diag.first_admitted, pos.x(), pos.y(), pos.z(),
+        next_pos.x(), next_pos.y(), next_pos.z(), int(sdf_map_->isInBox(pos)),
+        int(sdf_map_->isInBox(next_pos)), sdf_map_->getInflateOccupancy(pos),
+        sdf_map_->getInflateOccupancy(next_pos), int(optimistic));
     return FAIL;
   }
   ed_->path_next_goal_ = planner_manager_->path_finder_->getPath();

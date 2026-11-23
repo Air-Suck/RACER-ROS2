@@ -5,6 +5,7 @@
 #include <plan_env/sdf_map.h>
 #include <plan_env/edt_environment.h>
 #include <plan_env/ros2_param.h>
+#include <sstream>
 
 namespace fast_planner {
 
@@ -64,6 +65,14 @@ bool HGrid::updateBaseCoor() {
 }
 
 void HGrid::inputFrontiers(const vector<Eigen::Vector3d>& avgs) {
+  if (edt_->sdf_map_->diagnosticEnabled()) {
+    std::ostringstream out; out.precision(17); out << ",\"centers\":[";
+    for(size_t i=0;i<avgs.size();++i) {
+      if(i) out << ",";
+      out << "[" << avgs[i].x() << "," << avgs[i].y() << "," << avgs[i].z() << "]";
+    }
+    out << "]"; edt_->sdf_map_->diagnosticWrite("grid_frontiers",out.str());
+  }
   // Input frontier to both levels
   grid1_->inputFrontiers(avgs);
   grid2_->inputFrontiers(avgs);

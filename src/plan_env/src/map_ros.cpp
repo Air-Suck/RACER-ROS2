@@ -112,6 +112,7 @@ void MapROS::init() {
 
 void MapROS::visCallback() {
   publishMapLocal();
+  map_->diagnosticProbe();
   if (show_all_map_) {
     publishMapAll();
     // static double tpass2 = 0.0;
@@ -142,6 +143,7 @@ void MapROS::updateESDFCallback() {
   auto t1 = node_->now();
 
   map_->updateESDF3d();
+  map_->diagnosticUpdate("esdf");
   esdf_need_update_ = false;
 
   auto t2 = node_->now();
@@ -190,6 +192,7 @@ void MapROS::depthPoseCallback(const sensor_msgs::msg::Image::ConstSharedPtr& im
     local_updated_ = false;
   }
 
+  map_->diagnosticUpdate("depth", rclcpp::Time(img->header.stamp).nanoseconds());
   auto t2 = node_->now();
   fuse_time_ += (t2 - t1).seconds();
   max_fuse_time_ = max(max_fuse_time_, (t2 - t1).seconds());
@@ -217,6 +220,7 @@ void MapROS::cloudPoseCallback(const sensor_msgs::msg::PointCloud2::ConstSharedP
     esdf_need_update_ = true;
     local_updated_ = false;
   }
+  map_->diagnosticUpdate("cloud", rclcpp::Time(msg->header.stamp).nanoseconds());
 }
 
 // void MapROS::basecoorCallback(const swarm_msgs::swarm_drone_basecoorConstPtr& msg) {
@@ -355,6 +359,10 @@ void MapROS::publishMapAll() {
   cloud1.header.frame_id = frame_id_;
   sensor_msgs::msg::PointCloud2 cloud_msg;
   pcl::toROSMsg(cloud1, cloud_msg);
+  if (map_->diagnosticEnabled()) {
+    cloud_msg.header.stamp = node_->now();
+    map_->diagnosticWrite("map_cloud", ",\"topic\":\"occupancy\",\"publish_stamp_ns\":" + std::to_string(rclcpp::Time(cloud_msg.header.stamp).nanoseconds()) + ",\"points\":" + std::to_string(cloud_msg.width));
+  }
   map_all_pub_->publish(cloud_msg);
 
   // // Output time and known volumn
@@ -443,6 +451,17 @@ void MapROS::publishMapLocal() {
   cloud.height = 1;
   cloud.is_dense = true;
   cloud.header.frame_id = frame_id_;
+  if (map_->diagnosticEnabled()) {
+    for (int x=min_cut.x();x<=max_cut.x();++x)
+      for (int y=min_cut.y();y<=max_cut.y();++y)
+        for (int z=map_->mp_->box_min_.z();z<map_->mp_->box_max_.z();++z) {
+          Eigen::Vector3i idx(x,y,z);
+          if (map_->getInflateOccupancy(idx)!=1) continue;
+          Eigen::Vector3d pos; map_->indexToPos(idx,pos);
+          if (pos.z()>visualization_truncate_height_ || pos.z()<visualization_truncate_low_) continue;
+          cloud2.push_back(pcl::PointXYZ(pos.x(),pos.y(),pos.z()));
+        }
+  }
   cloud2.width = cloud2.points.size();
   cloud2.height = 1;
   cloud2.is_dense = true;
@@ -450,8 +469,16 @@ void MapROS::publishMapLocal() {
   sensor_msgs::msg::PointCloud2 cloud_msg;
 
   pcl::toROSMsg(cloud, cloud_msg);
+  if (map_->diagnosticEnabled()) {
+    cloud_msg.header.stamp = node_->now();
+    map_->diagnosticWrite("map_cloud", ",\"topic\":\"occupancy_local\",\"publish_stamp_ns\":" + std::to_string(rclcpp::Time(cloud_msg.header.stamp).nanoseconds()) + ",\"points\":" + std::to_string(cloud_msg.width));
+  }
   map_local_pub_->publish(cloud_msg);
   pcl::toROSMsg(cloud2, cloud_msg);
+  if (map_->diagnosticEnabled()) {
+    cloud_msg.header.stamp = node_->now();
+    map_->diagnosticWrite("map_cloud", ",\"topic\":\"occupancy_local_inflate\",\"publish_stamp_ns\":" + std::to_string(rclcpp::Time(cloud_msg.header.stamp).nanoseconds()) + ",\"points\":" + std::to_string(cloud_msg.width));
+  }
   map_local_inflate_pub_->publish(cloud_msg);
 }
 

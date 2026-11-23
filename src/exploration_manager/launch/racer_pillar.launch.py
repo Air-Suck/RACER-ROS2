@@ -1,7 +1,7 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import IfCondition, LaunchConfigurationNotEquals
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -193,6 +193,10 @@ def drone_nodes(
     show_grid_text,
 ):
     odom_topic = f"/state_ukf/odom_{drone_id}"
+    use_external = PythonExpression([
+        "'", LaunchConfiguration("external_execution_vehicle"), "' == '", str(drone_id), "'"
+    ])
+    legacy_execution = LaunchConfigurationNotEquals("external_execution_vehicle", str(drone_id))
     return [
         Node(
             package="exploration_manager",
@@ -200,7 +204,13 @@ def drone_nodes(
             name=f"exploration_node_{drone_id}",
             output="screen",
             parameters=[planner_params(
-                drone_id, coverage_metrics, coverage_report_interval_sec, show_grid_text)],
+                drone_id, coverage_metrics, coverage_report_interval_sec, show_grid_text), {
+                    "external_execution.enabled": ParameterValue(use_external, value_type=bool),
+                    "external_execution.lead": ParameterValue(
+                        LaunchConfiguration("external_execution_lead"), value_type=float),
+                    "external_execution.stop_reserve": ParameterValue(
+                        LaunchConfiguration("external_execution_stop_reserve"), value_type=float),
+                }],
             remappings=[
                 ("/odom_world", odom_topic),
                 ("/map_ros/pose", f"/pcl_render_node/sensor_pose_{drone_id}"),
@@ -238,6 +248,7 @@ def drone_nodes(
             package="plan_manage",
             executable="traj_server",
             name=f"traj_server_{drone_id}",
+            condition=legacy_execution,
             output="screen",
             parameters=[{
                 "traj_server.time_forward": 1.5,
@@ -292,6 +303,7 @@ def drone_nodes(
             package="poscmd_2_odom",
             executable="poscmd_2_odom",
             name=f"poscmd_2_odom_{drone_id}",
+            condition=legacy_execution,
             output="screen",
             parameters=[{
                 "drone_id": drone_id,
@@ -364,6 +376,12 @@ def generate_launch_description():
         [FindPackageShare("exploration_manager"), "config", "swarm.rviz"])
 
     actions = [
+        DeclareLaunchArgument("external_execution_vehicle", default_value="0", choices=["0", "1", "2", "3", "4"],
+                              description="One RACER vehicle delegated to the external execution adapter."),
+        DeclareLaunchArgument("external_execution_lead", default_value="0.75",
+                              description="Future RACER handoff target in seconds for external execution."),
+        DeclareLaunchArgument("external_execution_stop_reserve", default_value="0.35",
+                              description="Time reserved for stopping before an unconfirmed handoff."),
         DeclareLaunchArgument(
             "rviz",
             default_value="true",

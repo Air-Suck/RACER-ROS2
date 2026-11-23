@@ -545,6 +545,7 @@ void MultiMapManager::insertChunkToMap(const MapChunk& chunk, const int& drone_i
       // }
     }
   }
+  map_->diagnosticUpdate("peer_chunk");
 }
 
 void MultiMapManager::getChunkBoxes(

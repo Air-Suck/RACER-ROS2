@@ -1,5 +1,9 @@
 # RACER ROS 2 Humble Pillar Demo
 
+This package includes the native external-execution handoff and execution
+feedback used by the
+[AeroHub RACER integration](https://github.com/Air-Suck/aerohub/tree/dev/src/tool/navigation/planner/racer).
+
 This package contains the ROS 2 Humble launch entry point for the RACER
 multi-robot exploration demo in the original lightweight simulation
 environment. The default demo uses the pillar map, four simulated drones,

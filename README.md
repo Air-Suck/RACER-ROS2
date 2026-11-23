@@ -1,5 +1,12 @@
 # RACER ROS 2 Pillar Demo
 
+This Fork is based on
+[ldg810/RACER-ROS2@f8265e0](https://github.com/ldg810/RACER-ROS2/tree/f8265e091b11cc856c1334f8260850b9006b1953)
+and carries the native external-execution handoff, execution feedback, and
+diagnostic hooks required by
+[AeroHub](https://github.com/Air-Suck/aerohub/tree/dev/src/tool/navigation/planner/racer).
+AeroHub consumes a pinned commit from this repository as a Git submodule.
+
 This repository contains a ROS 2 Humble port of the RACER multi-drone
 exploration demo. The main runnable scenario is the pillar-map demo with four
 simulated drones, local point-cloud sensing, RACER exploration/planning, and
@@ -10,7 +17,7 @@ This port is based on the original
 which implements rapid collaborative exploration with a decentralized multi-UAV
 system.
 
-![RACER ROS 2 pillar demo in RViz2](docs/assets/racer_pillar_rviz_demo.gif)
+[Upstream pillar demo animation](https://github.com/ldg810/RACER-ROS2/blob/f8265e091b11cc856c1334f8260850b9006b1953/docs/assets/racer_pillar_rviz_demo.gif)
 
 ## 10-Run Demo Benchmark
 

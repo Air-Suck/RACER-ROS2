@@ -1,4 +1,8 @@
 #include "plan_env/sdf_map.h"
+#include <cstdlib>
+#include <sstream>
+#include <iomanip>
+#include <chrono>
 #include "plan_env/map_ros.h"
 #include <plan_env/multi_map_manager.h>
 #include <plan_env/raycast.h>
@@ -17,6 +21,13 @@ void SDFMap::initMap(const rclcpp::Node::SharedPtr& node) {
   mr_.reset(new MapROS);
   mm_.reset(new MultiMapManager);
 
+  diagnostic_node_ = node;
+  if (const char* path = std::getenv("RACER_DIAGNOSTIC_FILE")) {
+    diagnostic_file_.open(path, std::ios::out | std::ios::app);
+    if (!diagnostic_file_) throw std::runtime_error("Cannot open diagnostic file");
+    diagnostic_probe_points_ = getParam<std::vector<double>>(node, "diagnostic.probe_points", {});
+    if (diagnostic_probe_points_.size() % 3) throw std::runtime_error("probe points must be XYZ triples");
+  }
   // Params of map properties
   double x_size, y_size, z_size;
   mp_->resolution_ = getParam<double>(node, "sdf_map.resolution", -1.0);
@@ -605,3 +616,43 @@ double SDFMap::getDistWithGrad(const Eigen::Vector3d& pos, Eigen::Vector3d& grad
 }
 }  // namespace fast_planner
 // SDFMap
+
+namespace fast_planner {
+void SDFMap::diagnosticWrite(const char* kind, const std::string& fields) {
+  if (!diagnosticEnabled()) return;
+  const auto wall = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  diagnostic_file_ << "{\"kind\":\"" << kind << "\",\"wall_ns\":" << wall
+      << ",\"sim_ns\":" << diagnostic_node_->now().nanoseconds()
+      << ",\"map_revision\":" << diagnostic_revision_
+      << ",\"last_input_stamp_ns\":" << diagnostic_input_stamp_ << fields << "}\n";
+}
+void SDFMap::diagnosticUpdate(const char* source, int64_t input_stamp) {
+  if (!diagnosticEnabled()) return;
+  ++diagnostic_revision_;
+  if (input_stamp) diagnostic_input_stamp_ = input_stamp;
+  diagnosticWrite("map_update", std::string(",\"source\":\"") + source + "\"");
+}
+std::string SDFMap::diagnosticSample(const Eigen::Vector3d& p, int inflate) {
+  std::ostringstream out; out << std::setprecision(17);
+  Eigen::Vector3i idx; posToIndex(p,idx);
+  out << "{\"position\":[" << p.x() << "," << p.y() << "," << p.z()
+      << "],\"index\":[" << idx.x() << "," << idx.y() << "," << idx.z()
+      << "],\"inflate\":" << inflate << ",\"in_map\":" << (isInMap(p) ? "true" : "false");
+  if (isInMap(p)) out << ",\"occupancy\":" << getOccupancy(p)
+      << ",\"log_odds\":" << md_->occupancy_buffer_[toAddress(idx)]
+      << ",\"distance\":" << getDistance(p);
+  out << "}"; return out.str();
+}
+void SDFMap::diagnosticProbe() {
+  if (!diagnosticEnabled() || diagnostic_probe_points_.empty()) return;
+  std::string rows;
+  for (size_t i=0;i<diagnostic_probe_points_.size();i+=3) {
+    Eigen::Vector3d p(diagnostic_probe_points_[i],diagnostic_probe_points_[i+1],diagnostic_probe_points_[i+2]);
+    if (!rows.empty()) rows += ",";
+    rows += diagnosticSample(p,getInflateOccupancy(p));
+  }
+  diagnosticWrite("ground_probe", ",\"trajectory_id\":null,\"samples\":["+rows+"]");
+  diagnostic_file_.flush();
+}
+}

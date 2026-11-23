@@ -5,8 +5,16 @@
 #include <plan_env/edt_environment.h>
 #include <plan_env/multi_map_manager.h>
 #include <plan_env/ros2_param.h>
+#include <sstream>
 
 namespace fast_planner {
+
+static std::string gridDiagnosticIds(const std::vector<int>& ids) {
+  std::ostringstream out; out << "[";
+  for (size_t i=0; i<ids.size(); ++i) { if(i) out << ","; out << ids[i]; }
+  out << "]"; return out.str();
+}
+
 
 UniformGrid::UniformGrid(
     const shared_ptr<EDTEnvironment>& edt, const rclcpp::Node::SharedPtr& node, const int& level) {
@@ -225,6 +233,26 @@ void UniformGrid::updateGridData(const int& drone_id, vector<int>& grid_ids, vec
     }
   }
 
+  // Observation only: capture the exact cached predicates used below.
+  auto diagnostic_snapshot = [&](const char* phase) {
+    if (!edt_->sdf_map_->diagnosticEnabled()) return;
+    std::ostringstream out;
+    out << ",\"drone_id\":" << drone_id << ",\"level\":" << level_
+        << ",\"phase\":\"" << phase << "\",\"assigned\":" << gridDiagnosticIds(grid_ids)
+        << ",\"min_unknown\":" << min_unknown_ << ",\"grids\":[";
+    for (size_t i=0;i<grid_data_.size();++i) {
+      if(i) out << ",";
+      const auto& g=grid_data_[i]; std::vector<int> frontiers;
+      for (const auto& f:g.contained_frontier_ids_) frontiers.push_back(f.first);
+      out << "{\"id\":" << i << ",\"unknown\":" << g.unknown_num_
+          << ",\"active\":" << int(g.active_) << ",\"relevant\":" << int(isRelevant(g))
+          << ",\"cached_relevant\":" << int(g.is_cur_relevant_)
+          << ",\"updated\":" << int(g.is_updated_) << ",\"divide\":" << int(g.need_divide_)
+          << ",\"frontiers\":" << gridDiagnosticIds(frontiers) << "}";
+    }
+    out << "]"; edt_->sdf_map_->diagnosticWrite("grid_update",out.str());
+  };
+  diagnostic_snapshot("before_filter");
   // Update the dominance grid of ego drone
   if (!initialized_) {
     if (drone_id == 1 && level_ == 1) grid_ids = relevant_id_;
@@ -253,6 +281,7 @@ void UniformGrid::updateGridData(const int& drone_id, vector<int>& grid_ids, vec
 
     // sort(grid_ids.begin(), grid_ids.end());
   }
+  diagnostic_snapshot("after_filter");
 }
 
 void UniformGrid::updateGridInfo(const Eigen::Vector3i& id) {

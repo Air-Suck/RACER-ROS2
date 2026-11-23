@@ -5,6 +5,7 @@
 #include <Eigen/StdVector>
 
 #include <queue>
+#include <fstream>
 #include <rclcpp/rclcpp.hpp>
 #include <tuple>
 
@@ -32,6 +33,11 @@ public:
 
   enum OCCUPANCY { UNKNOWN, FREE, OCCUPIED };
 
+  bool diagnosticEnabled() const { return diagnostic_file_.is_open(); }
+  void diagnosticWrite(const char* kind, const std::string& fields);
+  void diagnosticUpdate(const char* source, int64_t input_stamp = 0);
+  std::string diagnosticSample(const Eigen::Vector3d& p, int inflate);
+  void diagnosticProbe();
   void initMap(const rclcpp::Node::SharedPtr& node);
   void inputPointCloud(const pcl::PointCloud<pcl::PointXYZ>& points, const int& point_num,
       const Eigen::Vector3d& camera_pos);
@@ -70,6 +76,11 @@ public:
   friend MultiMapManager;
 
 private:
+  std::ofstream diagnostic_file_;
+  rclcpp::Node::SharedPtr diagnostic_node_;
+  uint64_t diagnostic_revision_ = 0;
+  int64_t diagnostic_input_stamp_ = 0;
+  std::vector<double> diagnostic_probe_points_;
   void clearAndInflateLocalMap();
   void inflatePoint(const Eigen::Vector3i& pt, int step, vector<Eigen::Vector3i>& pts);
   void setCacheOccupancy(const int& adr, const int& occ);
