@@ -208,7 +208,7 @@ bool FastPlannerManager::kinodynamicReplan(const Eigen::Vector3d& start_pt,
   swarm_traj_data_.getValidTrajs(trajs);
   bspline_optimizers_[0]->setSwarmTrajs(trajs);
 
-  bspline_optimizers_[0]->optimize(ctrl_pts, ts, cost_function, 1, 1);
+  bspline_optimizers_[0]->optimize(ctrl_pts, ts, cost_function, 1, 1, swarm_execution_start_);
   local_data_.position_traj_.setUniformBspline(ctrl_pts, pp_.bspline_degree_, ts);
 
   vector<Eigen::Vector3d> start2, end2;
@@ -280,7 +280,7 @@ void FastPlannerManager::planExploreTraj(const vector<Eigen::Vector3d>& tour,
   swarm_traj_data_.getValidTrajs(trajs);
   bspline_optimizers_[0]->setSwarmTrajs(trajs);
 
-  bspline_optimizers_[0]->optimize(ctrl_pts, dt, cost_func, 1, 1);
+  bspline_optimizers_[0]->optimize(ctrl_pts, dt, cost_func, 1, 1, swarm_execution_start_);
   local_data_.position_traj_.setUniformBspline(ctrl_pts, pp_.bspline_degree_, dt);
 
   updateTrajInfo();

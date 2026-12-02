@@ -39,7 +39,7 @@ public:
   void setEnvironment(const shared_ptr<EDTEnvironment>& env);
   void setParam(const rclcpp::Node::SharedPtr& node);
   void optimize(Eigen::MatrixXd& points, double& dt, const int& cost_function,
-      const int& max_num_id, const int& max_time_id);
+      const int& max_num_id, const int& max_time_id, double swarm_start = -1.0);
 
   /* helper function */
 
