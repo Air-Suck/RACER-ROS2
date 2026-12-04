@@ -535,6 +535,7 @@ void FastExplorationFSM::FSMCallback() {
 }
 
 int FastExplorationFSM::callExplorationPlanner(const rclcpp::Time& time_r) {
+  planner_manager_->swarm_execution_start_ = external_execution_ ? time_r.seconds() : -1.0;
   int res;
   if (fd_->avoid_collision_ || fd_->go_back_) {  // Only replan trajectory
     res = expl_manager_->planTrajToView(fd_->start_pt_, fd_->start_vel_, fd_->start_acc_,

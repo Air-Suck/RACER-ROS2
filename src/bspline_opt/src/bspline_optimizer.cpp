@@ -118,7 +118,7 @@ void BsplineOptimizer::setSwarmTrajs(const vector<NonUniformBspline>& trajs) {
 }
 
 void BsplineOptimizer::optimize(Eigen::MatrixXd& points, double& dt, const int& cost_function,
-    const int& max_num_id, const int& max_time_id) {
+    const int& max_num_id, const int& max_time_id, double swarm_start) {
   if (start_state_.empty()) {
     RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"), "Initial state undefined!");
     return;
@@ -164,7 +164,8 @@ void BsplineOptimizer::optimize(Eigen::MatrixXd& points, double& dt, const int& 
   g_swarm_.resize(point_num_);
 
   comb_time = 0.0;
-  plan_start_time_ = rclcpp::Clock().now().seconds();
+  // Peer splines are stamped at execution time on the shared ROS clock.
+  plan_start_time_ = swarm_start >= 0.0 ? swarm_start : rclcpp::Clock().now().seconds();
 
   optimize();
 

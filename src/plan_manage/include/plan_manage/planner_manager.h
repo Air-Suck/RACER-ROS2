@@ -57,6 +57,7 @@ public:
   unique_ptr<KinodynamicAstar> kino_path_finder_;
   unique_ptr<TopologyPRM> topo_prm_;
 
+  double swarm_execution_start_ = -1.0;
   SwarmData swarm_traj_data_;  // Data added for swarm trajectory planning
 
 private:
